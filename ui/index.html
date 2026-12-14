@@ -225,8 +225,9 @@ header .nav{color:var(--mute)}
 :root[data-design=c] #stat{position:relative;top:1px}
 
 /* 독립 앱: 투명 창 + 테두리 없는 창 */
-html{background:transparent}
-html.op body{border-radius:10px}
+/* html에 배경 이미지를 줘서 body 배경이 캔버스로 옮겨 가지 않게 한다 (그래야 body 불투명도가 바탕화면까지 비침) */
+html{background:linear-gradient(transparent,transparent)}
+html.op body{border-radius:10px;overflow:hidden}
 header{user-select:none}
 .sh input[type=password]{font-family:monospace}
 .cstat{font-size:13px;margin:0 0 10px;color:var(--mute)}

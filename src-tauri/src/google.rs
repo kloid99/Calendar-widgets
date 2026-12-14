@@ -97,8 +97,12 @@ pub async fn connect(st: &AppState, open: impl Fn(&str) -> Result<(), String>) -
     if let (Some(a), Some(exp)) = (j["access_token"].as_str(), j["expires_in"].as_u64()) {
         *st.google_token.lock().unwrap() = Some((a.to_string(), Instant::now() + Duration::from_secs(exp.saturating_sub(60))));
     }
-    // 기본 캘린더의 id가 곧 계정 이메일이다.
-    let email = api(st, Method::GET, "/calendars/primary", None).await.ok().and_then(|v| v["id"].as_str().map(String::from)).unwrap_or_default();
+    // 캘린더 목록에서 primary 캘린더의 id가 곧 계정 이메일이다.
+    let email = api_q(st, Method::GET, "/users/me/calendarList", &[("minAccessRole", "owner")], None)
+        .await
+        .ok()
+        .and_then(|v| v["items"].as_array().and_then(|a| a.iter().find(|c| c["primary"].as_bool() == Some(true)).and_then(|c| c["id"].as_str().map(String::from))))
+        .unwrap_or_default();
     st.update_cfg(|c| c.google_email = email)?;
     Ok(())
 }

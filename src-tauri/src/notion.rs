@@ -199,7 +199,7 @@ pub async fn list(st: &AppState, token: &str, time_min: &str, time_max: &str) ->
         cals.push(json!({"calendarId": src.id, "name": src.name, "isReadOnly": false, "events": events}));
     }
     Ok((
-        json!({"accountId": ACCOUNT, "providerName": "notion", "email": "Notion", "capabilities": {"writeEvents": true}, "calendars": cals}),
+        json!({"accountId": ACCOUNT, "providerName": "notion", "email": "", "capabilities": {"writeEvents": true}, "calendars": cals}),
         warns,
     ))
 }

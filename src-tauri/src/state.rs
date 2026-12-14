@@ -68,7 +68,8 @@ impl AppState {
         let _ = fs::create_dir_all(&dir);
         let cfg = fs::read_to_string(dir.join("config.json"))
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            // 메모장 등으로 고치면 BOM이 붙을 수 있어서 떼고 읽는다.
+            .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
             .unwrap_or_default();
         let secrets = fs::read(dir.join("secrets.bin"))
             .ok()

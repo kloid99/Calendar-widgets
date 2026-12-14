@@ -209,13 +209,13 @@ function openSheet(ev){
   F('lDesc').hidden=!!ev&&ev.desc===null;F('fDesc').value=ev&&ev.desc||'';
   let info='';
   if(ev&&ev.cal.ro)info='읽기 전용 캘린더라 여기서 바꿀 수 없어요.';
-  else if(ev&&ev.rec)info='반복 일정은 실수로 전체가 바뀌지 않도록 Notion에서 열어 수정해 주세요.';
+  else if(ev&&ev.rec)info='반복 일정은 실수로 전체가 바뀌지 않도록 '+(ev.cal.provider==='google'?'Google 캘린더':'Notion')+'에서 열어 수정해 주세요.';
   else if(ev&&ev.meet)info='참석자가 있는 일정이라 바꾸면 참석자에게 알림이 갈 수 있어요.';
   F('fInfo').textContent=info;F('fInfo').hidden=!info;
   for(const id of ['fSum','fAll','fSd','fSt','fEd','fEt','fLoc','fDesc'])F(id).disabled=ro;
   tpAll();
   F('fSave').hidden=ro;F('fDel').hidden=!ev||ro;
-  F('fOpen').hidden=!(ev&&ev.url);if(ev&&ev.url)F('fOpen').href=ev.url;
+  F('fOpen').hidden=!(ev&&ev.url);F('fOpen').textContent=ev&&ev.cal.provider==='google'?'Google 캘린더에서 열기':'Notion에서 열기';if(ev&&ev.url)F('fOpen').href=ev.url;
   F('ovE').hidden=false;
   setTimeout(()=>(ro?F('fCancel'):F('fSum')).focus(),0);
 }
@@ -310,7 +310,7 @@ document.addEventListener('keydown',e=>{
 
 // ---------- settings ----------
 function renderSettings(){
-  const groups={};for(const c of st.cals){const g=c.provider==='notion'?'Notion · '+c.email:(c.provider==='google'?'Google · ':'')+c.email;(groups[g]=groups[g]||[]).push(c)}
+  const groups={};for(const c of st.cals){const g=c.provider==='notion'?'Notion':(c.provider==='google'?'Google · ':'')+c.email;(groups[g]=groups[g]||[]).push(c)}
   let h='<p class="info">시간 표시</p>'+[['12','12시간','오전 9:00'],['24','24시간','09:00']].map(([v,l,x])=>`<label class="ck"><input type="radio" name="clock" value="${v}"${curClock===v?' checked':''}> ${l} <small>${x}</small></label>`).join('')
     +'<hr><p class="info">캘린더 연동</p>';
   if(!st.cals.length)h+='<p class="info">캘린더를 불러오면 여기에 나와요.</p>';
@@ -355,7 +355,7 @@ F('sCals').addEventListener('change',e=>{if(e.target.name==='clock'){if(e.target
 const OP_MIN=30;
 const opacity=()=>{const v=Math.round(+store.get('opacity',100));return v>=OP_MIN&&v<=100?v:100};
 // 창 자체가 투명하게 만들어져 있어서, 화면 전체의 불투명도를 낮추면 바탕화면이 비쳐 보인다.
-function applyOpacity(){const v=opacity(),r=document.documentElement;r.style.opacity=v>=100?'':String(v/100);r.classList.toggle('op',v<100)}
+function applyOpacity(){const v=opacity();document.body.style.opacity=v>=100?'':String(v/100);document.documentElement.classList.toggle('op',v<100)}
 applyOpacity();
 async function loadCfg(){try{appCfg=await invoke('cfg_get');return appCfg}catch(e){return null}}
 function connSummary(c){
