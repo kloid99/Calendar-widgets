@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>캘린더 위젯</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+KR:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#191919);--ink:light-dark(#37352f,#e6e6e4);--mute:light-dark(#787774,#9b9b98);--faint:light-dark(#b4b4b0,#5a5a58);--line:light-dark(#e9e9e7,#2f2f2f);--soft:light-dark(#f7f7f5,#202020);--hov:light-dark(#efefed,#2a2a2a);--card:light-dark(#ffffff,#252525);--acc:#eb5757;--pri:#2383e2}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,"Noto Sans KR",system-ui,sans-serif;overflow-x:clip;display:flex;flex-direction:column}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--pri);outline-offset:1px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:12px 14px 10px}
+h1{font:700 clamp(22px,4.6vw,30px)/1.05 Inter,"Noto Sans KR",sans-serif;margin:0 6px 0 0;letter-spacing:-.02em;cursor:default}
+#stat{font-size:12px;color:var(--mute)}
+.sp{flex:1}
+.btn{height:32px;padding:0 12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);font-weight:500;font-size:13px}
+.btn:hover,.ib:hover,.nav:hover{background:var(--hov)}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:#fff}
+.btn.danger{color:var(--acc);border-color:color-mix(in srgb,var(--acc) 50%,transparent)}
+.nav{width:32px;height:32px;border:0;background:none;border-radius:6px;font-size:20px;line-height:1;color:var(--mute);padding:0}
+.ib{width:32px;height:32px;border-radius:6px;border:0;background:none;display:grid;place-items:center;padding:0;color:var(--mute)}
+.ib svg{width:18px;height:18px}
+.ib.pri{background:var(--pri);color:#fff}
+.ib.pri:hover{background:#1a6fc4}
+.spin svg{animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
+#pinB{margin:0 14px 8px;border:1px solid color-mix(in srgb,var(--pri) 45%,transparent);border-radius:8px;padding:10px 12px;font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#pinB div{flex:1 1 220px}
+.ck small{color:var(--mute);font-size:12px}
+#msg{margin:0 14px 8px;border:1px solid color-mix(in srgb,var(--acc) 45%,transparent);border-radius:8px;padding:10px 12px;font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#msg div{flex:1 1 220px}
+#cal{flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden;border-top:1px solid var(--line)}
+#wk{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+#wk div{font-size:12px;color:var(--mute);padding:6px 8px 4px;text-align:end}
+#grid{flex:1;display:grid;min-height:0}
+.wkr{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));row-gap:2px;border-top:1px solid var(--line);overflow:hidden;min-height:62px}
+.cell{grid-row:1/-1;border-left:1px solid var(--line);padding:4px 4px 0;cursor:pointer;min-height:0}
+.cell:first-child{border-left:0}
+.cell:hover{background:var(--soft)}
+.cell.wkend{background:color-mix(in srgb,var(--soft) 60%,transparent)}
+.cell.wkend:hover{background:var(--soft)}
+.dn{display:flex;justify-content:flex-end;height:22px;align-items:center;flex:none}
+.dn span{font-size:12px;font-weight:500;min-width:22px;height:22px;padding:0 6px;border-radius:11px;display:grid;place-items:center;color:var(--ink)}
+.cell.out .dn span{color:var(--faint)}
+.cell.today .dn span{background:var(--acc);color:#fff;font-weight:600}
+.chip{position:relative;z-index:1;display:flex;align-items:center;gap:5px;height:20px;margin:0 3px;border:0;border-radius:4px;padding:0 5px;background:none;text-align:start;font-size:12px;line-height:20px;color:var(--ink)}
+.chip.cl{margin-left:0;border-top-left-radius:0;border-bottom-left-radius:0}
+.chip.cr{margin-right:0;border-top-right-radius:0;border-bottom-right-radius:0}
+.chip:hover{background:var(--hov)}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--c);flex:none}
+.chip .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip .h{color:var(--mute);font-size:11px;flex:none}
+.chip.all{background:color-mix(in srgb,var(--c) 18%,transparent);color:color-mix(in srgb,var(--c) 75%,var(--ink));font-weight:500}
+.chip.all:hover{background:color-mix(in srgb,var(--c) 28%,transparent)}
+.chip.past{opacity:.5}
+.more{position:relative;z-index:1;margin:0 3px;border:0;background:none;color:var(--mute);font-size:11.5px;text-align:start;padding:0 5px;height:20px;border-radius:4px}
+.more:hover{background:var(--hov);color:var(--ink)}
+.dots{display:flex;gap:3px;flex-wrap:wrap;justify-content:center;padding-top:2px}
+.dots i{width:6px;height:6px;border-radius:50%}
+.ov{position:fixed;inset:0;background:rgb(15 15 15/.4);display:flex;align-items:center;justify-content:center;z-index:5;padding:12px}
+.sh{background:var(--card);border-radius:12px;width:100%;max-width:460px;max-height:calc(100vh - 24px);overflow:auto;padding:18px;box-shadow:0 12px 40px rgb(0 0 0/.25)}
+.sh h3{font:700 20px/1.15 Inter,"Noto Sans KR",sans-serif;margin:0 0 14px}
+.sh label{display:grid;gap:4px;font-size:12px;color:var(--mute);margin-bottom:10px}
+.sh input:not([type=checkbox]),.sh select,.sh textarea{height:40px;border-radius:6px;border:1px solid var(--line);background:var(--soft);padding:0 10px;font-size:16px;color:var(--ink)}
+.sh textarea{height:auto;padding:8px 10px;resize:vertical}
+.sh input:disabled,.sh select:disabled,.sh textarea:disabled{opacity:.6}
+.sh label.ck{display:flex;align-items:center;gap:8px;color:var(--ink);font-size:14px;min-height:40px;margin:0}
+.ck input{width:18px;height:18px;accent-color:var(--pri)}
+.sh input[type=range]{flex:1;width:auto;height:18px;padding:0;border:0;background:none;accent-color:var(--pri)}
+.opv{min-width:44px;text-align:end;font-variant-numeric:tabular-nums;color:var(--mute);font-size:13px}
+.tp{display:flex;gap:6px}.tp select{flex:1;min-width:0;padding:0 6px!important}
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.note{font-size:13px;color:var(--acc);margin:4px 0 10px}
+.note:empty{display:none}
+.info{font-size:13px;color:var(--mute);margin:0 0 10px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
+.bar a{color:var(--mute);font-size:13px}
+.confirm{background:var(--soft);border-radius:8px;padding:12px;margin-top:12px;font-size:13px}
+.grp{font-size:12px;color:var(--mute);margin:12px 0 2px}
+.ck .dot{width:10px;height:10px;border-radius:50%;flex:none}
+.sh hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+.dl{display:grid;gap:2px;margin-bottom:12px}
+.dl .row{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:10px;align-items:center;border:0;background:none;text-align:start;padding:9px 8px;border-radius:6px;width:100%}
+.dl .row:hover{background:var(--hov)}
+.dl .row i{width:8px;height:8px;border-radius:50%;background:var(--c)}
+.dl .row small{color:var(--mute);font-size:12px;display:block}
+.dl .row .h{color:var(--mute);font-size:12px}
+.dl .none{color:var(--mute);font-size:13px;padding:8px}
+#dQuick{display:flex;gap:6px}
+#dQuick input{flex:1}
+#dQuick select{width:120px;font-size:13px}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:13px;z-index:9}
+@media (max-width:520px){header{padding:10px 10px 8px}.cell{padding:3px 2px 2px;min-height:54px}#wk div{text-align:center;padding:6px 0 4px}.dn{justify-content:center}}
+@media (prefers-reduced-motion:reduce){.spin svg{animation:none}}
+
+/* 디자인 테마: 기본 / a Fluent 글래스 / b Notion 미니멀 / c 글래스+미니멀 */
+:root[data-design=a]{--bg:light-dark(#eef1f6,#1b1d23);--ink:light-dark(#1b1b1b,#f3f3f3);--mute:light-dark(#5f6368,#a6a8ad);--faint:light-dark(#b0b3b8,#55585e);--line:light-dark(rgb(0 0 0/.07),rgb(255 255 255/.07));--soft:light-dark(rgb(255 255 255/.55),rgb(255 255 255/.04));--hov:light-dark(rgb(0 0 0/.045),rgb(255 255 255/.07));--card:light-dark(#f9f9fb,#2b2d33);--glass:light-dark(rgb(255 255 255/.7),rgb(40 42 50/.72));--pri:light-dark(#005fb8,#60cdff);--on:light-dark(#fff,#00253f);--acc:var(--pri)}
+:root[data-design=a] body{font-family:"Segoe UI Variable Text","Segoe UI",Inter,"Noto Sans KR",sans-serif;background:radial-gradient(900px 520px at 0% 0%,light-dark(#d7e5ff,#233350),transparent 65%),radial-gradient(800px 560px at 100% 100%,light-dark(#f5e1f0,#3a2839),transparent 62%),var(--bg)}
+:root[data-design=a] h1{font:600 26px/1.1 "Segoe UI Variable Display","Segoe UI",Inter,"Noto Sans KR",sans-serif;letter-spacing:-.01em}
+:root[data-design=a] header{padding:14px 16px 10px}
+:root[data-design=a] .btn{height:30px;border-radius:4px;background:var(--glass);border:1px solid var(--line);box-shadow:0 1px 0 light-dark(rgb(0 0 0/.06),rgb(0 0 0/.3))}
+:root[data-design=a] .btn.pri,:root[data-design=a] .ib.pri{background:var(--pri);border-color:var(--pri);color:var(--on)}
+:root[data-design=a] .ib.pri:hover{background:color-mix(in srgb,var(--pri) 88%,var(--ink))}
+:root[data-design=a] .nav,:root[data-design=a] .ib{border-radius:4px}
+:root[data-design=a] #cal{margin:0 12px 12px;border:1px solid var(--line);border-radius:10px;background:var(--glass);box-shadow:0 8px 28px light-dark(rgb(30 40 80/.10),rgb(0 0 0/.35));backdrop-filter:blur(30px) saturate(1.4)}
+:root[data-design=a] #wk div{font-weight:600;color:var(--mute);padding:8px 10px 4px}
+:root[data-design=a] .cell{border-left-color:var(--line)}
+:root[data-design=a] .cell.wkend{background:light-dark(rgb(0 0 0/.015),rgb(255 255 255/.015))}
+:root[data-design=a] .cell.today{background:color-mix(in srgb,var(--pri) 9%,transparent)}
+:root[data-design=a] .cell.today .dn span{background:var(--pri);color:var(--on)}
+:root[data-design=a] .chip{border-radius:4px}
+:root[data-design=a] .chip.all{background:color-mix(in srgb,var(--c) 22%,transparent);color:color-mix(in srgb,var(--c) 70%,var(--ink));font-weight:600}
+:root[data-design=a] .sh{background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 16px 48px rgb(0 0 0/.28)}
+:root[data-design=a] .sh input:not([type=checkbox]),:root[data-design=a] .sh select,:root[data-design=a] .sh textarea{border-radius:4px;border-bottom:2px solid light-dark(#8a8a8a,#9a9a9a)}
+:root[data-design=b]{--bg:light-dark(#ffffff,#191919);--ink:light-dark(#2f2e2b,#e8e8e6);--mute:light-dark(#8f8e8a,#8c8c89);--faint:light-dark(#c8c7c3,#4a4a48);--line:light-dark(#f0f0ee,#262626);--hov:light-dark(#f5f5f3,#222);--soft:light-dark(#fafaf9,#1e1e1e);--acc:#eb5757;--pri:light-dark(#2f2e2b,#e8e8e6)}
+:root[data-design=b] header{padding:18px 22px 14px;gap:4px}
+:root[data-design=b] h1{font:600 22px/1.1 Inter,"Noto Sans KR",sans-serif;letter-spacing:-.02em;margin-right:10px}
+:root[data-design=b] #stat{font-size:11.5px;color:var(--faint)}
+:root[data-design=b] .btn{border:0;background:none;color:var(--mute);height:28px;padding:0 10px}
+:root[data-design=b] .btn:hover{color:var(--ink)}
+:root[data-design=b] .ib.pri,:root[data-design=b] .btn.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+:root[data-design=b] .ib.pri:hover{background:var(--ink);opacity:.85}
+:root[data-design=b] .nav,:root[data-design=b] .ib{width:28px;height:28px}
+:root[data-design=b] #cal{margin:0 22px 18px;border-top:0}
+:root[data-design=b] #wk{border-bottom:1px solid var(--line)}
+:root[data-design=b] #wk div{text-align:start;font-size:11px;font-weight:500;color:var(--faint);padding:4px 8px 8px;letter-spacing:.04em}
+:root[data-design=b] .wkr{border-top:0;border-bottom:1px solid var(--line)}
+:root[data-design=b] .cell{border-left:0;padding:6px 4px 0}
+:root[data-design=b] .cell.wkend,:root[data-design=b] .cell.wkend:hover{background:none}
+:root[data-design=b] .cell:hover{background:var(--soft)}
+:root[data-design=b] .dn{justify-content:flex-start;padding-left:3px}
+:root[data-design=b] .dn span{font-weight:500;padding:0 4px;min-width:20px;height:20px}
+:root[data-design=b] .cell.wkend .dn span{color:var(--mute)}
+:root[data-design=b] .cell.today .dn span{background:none;color:var(--acc);font-weight:700}
+:root[data-design=b] .cell.today{box-shadow:inset 0 2px 0 var(--acc)}
+:root[data-design=b] .chip{font-size:11.5px}
+:root[data-design=b] .chip i{width:6px;height:6px}
+:root[data-design=b] .chip.all{background:color-mix(in srgb,var(--c) 11%,transparent);color:var(--ink);font-weight:500;box-shadow:inset 2.5px 0 0 var(--c);border-radius:3px}
+:root[data-design=b] .chip.all.cl{box-shadow:none}
+:root[data-design=b] .chip.all:hover{background:color-mix(in srgb,var(--c) 15%,transparent)}
+:root[data-design=b] .sh{border-radius:10px;border:1px solid var(--line);box-shadow:0 10px 30px rgb(0 0 0/.12)}
+:root[data-design=b] .cell.out .dn span{color:var(--faint)}
+:root[data-design=c]{--bg:light-dark(#f1f3f7,#1a1b1f);--ink:light-dark(#1f1f1f,#eeeeec);--mute:light-dark(#6b6e74,#a0a2a6);--faint:light-dark(#b8bac0,#505257);--line:light-dark(rgb(0 0 0/.06),rgb(255 255 255/.06));--hov:light-dark(rgb(0 0 0/.04),rgb(255 255 255/.06));--soft:light-dark(rgb(255 255 255/.5),rgb(255 255 255/.03));--card:light-dark(#fbfbfc,#26272c);--glass:light-dark(rgb(255 255 255/.78),rgb(36 37 43/.78));--pri:light-dark(#005fb8,#60cdff);--on:light-dark(#fff,#00253f);--acc:var(--pri)}
+:root[data-design=c] body{font-family:"Segoe UI Variable Text","Segoe UI",Inter,"Noto Sans KR",sans-serif;background:radial-gradient(900px 500px at 10% -10%,light-dark(#dfe9fb,#222c3d),transparent 65%),radial-gradient(700px 500px at 110% 110%,light-dark(#ece4f6,#2c2536),transparent 60%),var(--bg)}
+:root[data-design=c] header{padding:16px 18px 12px;gap:4px}
+:root[data-design=c] h1{font:600 24px/1.1 "Segoe UI Variable Display","Segoe UI",Inter,"Noto Sans KR",sans-serif;margin-right:10px}
+:root[data-design=c] #stat{font-size:11.5px;color:var(--faint)}
+:root[data-design=c] .btn{border:0;background:none;color:var(--mute);border-radius:6px;height:28px}
+:root[data-design=c] .btn:hover{color:var(--ink)}
+:root[data-design=c] .nav,:root[data-design=c] .ib{width:28px;height:28px;border-radius:6px}
+:root[data-design=c] .ib.pri,:root[data-design=c] .btn.pri{background:var(--pri);color:var(--on);border-color:var(--pri)}
+:root[data-design=c] .ib.pri:hover{background:color-mix(in srgb,var(--pri) 88%,var(--ink))}
+:root[data-design=c] #cal{margin:0 14px 14px;border:1px solid var(--line);border-radius:12px;background:var(--glass);box-shadow:0 6px 24px light-dark(rgb(30 40 80/.08),rgb(0 0 0/.3))}
+:root[data-design=c] #wk{border-bottom:1px solid var(--line)}
+:root[data-design=c] #wk div{text-align:start;font-size:11px;font-weight:600;color:var(--faint);padding:8px 10px 5px}
+:root[data-design=c] .wkr{border-top:0;border-bottom:1px solid var(--line)}
+:root[data-design=c] .wkr:last-child{border-bottom:0}
+:root[data-design=c] .cell{border-left:0;padding:5px 3px 0;border-radius:8px}
+:root[data-design=c] .cell.wkend,:root[data-design=c] .cell.wkend:hover{background:none}
+:root[data-design=c] .cell:hover{background:var(--hov)}
+:root[data-design=c] .dn{justify-content:flex-start;padding-left:3px}
+:root[data-design=c] .dn span{padding:0 5px}
+:root[data-design=c] .cell.wkend .dn span{color:var(--mute)}
+:root[data-design=c] .cell.today .dn span{background:var(--pri);color:var(--on);font-weight:700}
+:root[data-design=c] .chip{border-radius:4px;font-size:11.5px}
+:root[data-design=c] .chip i{width:6px;height:6px}
+:root[data-design=c] .chip.all{background:color-mix(in srgb,var(--c) 12%,transparent);color:var(--ink);font-weight:500;box-shadow:inset 3px 0 0 var(--c)}
+:root[data-design=c] .chip.all.cl{box-shadow:none}
+:root[data-design=c] .chip.all:hover{background:color-mix(in srgb,var(--c) 20%,transparent)}
+:root[data-design=c] .sh{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 16px 44px rgb(0 0 0/.22)}
+:root[data-design=c] .cell.out .dn span{color:var(--faint)}
+.thg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:6px}
+.thc{position:relative;display:grid;gap:6px;border:1px solid var(--line);border-radius:10px;padding:8px;cursor:pointer;background:var(--soft)}
+.thc:hover{background:var(--hov)}
+.thc input{position:absolute;opacity:0;pointer-events:none}
+.thc:has(input:checked){border-color:var(--pri);box-shadow:0 0 0 1px var(--pri)}
+.thc:has(input:focus-visible){outline:2px solid var(--pri);outline-offset:2px}
+.thc b{font-size:13px;color:var(--ink);font-weight:600}
+.thc small{font-size:11.5px;color:var(--mute);line-height:1.35}
+.pv{height:54px;border-radius:6px;padding:6px;display:grid;grid-template-rows:8px 1fr;gap:5px;overflow:hidden}
+.pv i{display:block;width:40%;height:8px;border-radius:3px;background:currentColor;opacity:.75}
+.pv span{display:grid;grid-template-columns:repeat(4,1fr);gap:3px}
+.pv em{display:block;border-radius:3px}
+.pv-base{background:#fff;color:#37352f;border:1px solid #e9e9e7}.pv-base em{border:1px solid #e9e9e7}.pv-base em:nth-child(2){background:#fde7e7}
+.pv-a{background:linear-gradient(135deg,#d7e5ff,#f5e1f0);color:#1b1b1b}.pv-a span{background:rgb(255 255 255/.7);border-radius:4px;padding:3px}.pv-a em{border-right:1px solid rgb(0 0 0/.08)}.pv-a em:nth-child(2){background:#cfe0f5}
+.pv-b{background:#fff;color:#2f2e2b;border:1px solid #f0f0ee}.pv-b em{border-bottom:1px solid #eee}.pv-b em:nth-child(2){box-shadow:inset 0 2px 0 #eb5757}
+.pv-c{background:linear-gradient(135deg,#dfe9fb,#ece4f6);color:#1f1f1f}.pv-c span{background:rgb(255 255 255/.8);border-radius:5px;padding:3px}.pv-c em{border-bottom:1px solid rgb(0 0 0/.06)}.pv-c em:nth-child(2){box-shadow:inset 3px 0 0 #2383e2;background:#e4eefb}
+.mseg{display:flex;gap:4px;background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:3px}
+.mseg label{flex:1;display:block;margin:0;cursor:pointer}
+.mseg input{position:absolute;opacity:0;pointer-events:none}
+.mseg span{display:block;text-align:center;padding:6px 4px;border-radius:6px;font-size:13px;color:var(--mute)}
+.mseg input:checked+span{background:var(--card);color:var(--ink);font-weight:600;box-shadow:0 1px 3px rgb(0 0 0/.12)}
+.mseg input:focus-visible+span{outline:2px solid var(--pri)}
+
+/* 월 제목 폭 고정: 월이 바뀌어도 업데이트 시각이 움직이지 않게 */
+#mTw{display:inline-grid;margin-right:12px!important}
+#mTw>span{grid-area:1/1;white-space:nowrap;font-variant-numeric:tabular-nums}
+#mTw>.ghost{visibility:hidden}
+
+/* 오른쪽 위 버튼 정렬: 모든 디자인에서 같은 크기·간격 */
+header{align-items:center;gap:6px!important}
+header .btn{height:30px!important;display:inline-flex;align-items:center;padding:0 12px}
+header .nav,header .ib{width:30px!important;height:30px!important;display:grid;place-items:center;padding:0;flex:none}
+header .nav svg,header .ib svg{width:18px;height:18px;display:block}
+header .nav{color:var(--mute)}
+#bRef,#bToday{margin-left:6px}
+
+/* 창(일정·날짜·설정·테마) 안의 입력칸·버튼 대비: A·B·C 디자인 */
+:root[data-design=a] .sh :is(input:not([type=checkbox]):not([type=radio]),select,textarea),:root[data-design=b] .sh :is(input:not([type=checkbox]):not([type=radio]),select,textarea),:root[data-design=c] .sh :is(input:not([type=checkbox]):not([type=radio]),select,textarea){background:light-dark(#fff,#1b1c20);border:1px solid light-dark(#cfd2d8,#4a4d55);color:var(--ink)}
+:root[data-design=a] .sh :is(input:not([type=checkbox]):not([type=radio]),select,textarea){border-bottom:2px solid light-dark(#8a8a8a,#9a9a9a)}
+:root[data-design=a] .sh .btn:not(.pri),:root[data-design=b] .sh .btn:not(.pri),:root[data-design=c] .sh .btn:not(.pri){border:1px solid light-dark(#cfd2d8,#4a4d55);background:light-dark(#fff,#2a2b31);color:var(--ink)}
+:root[data-design=a] .sh .btn:not(.pri):hover,:root[data-design=b] .sh .btn:not(.pri):hover,:root[data-design=c] .sh .btn:not(.pri):hover{background:var(--hov)}
+:root[data-design=a] .sh .btn.danger,:root[data-design=b] .sh .btn.danger,:root[data-design=c] .sh .btn.danger{color:#d44c47;border-color:color-mix(in srgb,#d44c47 55%,transparent)}
+:root[data-design=a] #fYes,:root[data-design=b] #fYes,:root[data-design=c] #fYes{background:#d44c47!important;border-color:#d44c47!important;color:#fff!important}
+:root[data-design=a] .note,:root[data-design=b] .note,:root[data-design=c] .note{color:#d44c47}
+:root[data-design=a] .sh hr,:root[data-design=b] .sh hr,:root[data-design=c] .sh hr{border-top-color:light-dark(#e3e5e9,#3a3c43)}
+:root[data-design=a] .sh .dl .row:hover,:root[data-design=b] .sh .dl .row:hover,:root[data-design=c] .sh .dl .row:hover{background:light-dark(#f0f2f5,#2e3036)}
+/* 업데이트 시각을 월 글자의 세로 가운데에 맞춤 (C 디자인은 1px 위로 떠 보임) */
+:root[data-design=c] #stat{position:relative;top:1px}
+
+/* 독립 앱: 투명 창 + 테두리 없는 창 */
+/* html에 배경 이미지를 줘서 body 배경이 캔버스로 옮겨 가지 않게 한다 (그래야 body 불투명도가 바탕화면까지 비침) */
+html{background:linear-gradient(transparent,transparent)}
+html.op body{border-radius:10px;overflow:hidden}
+header{user-select:none}
+.sh input[type=password]{font-family:monospace}
+.cstat{font-size:13px;margin:0 0 10px;color:var(--mute)}
+.cstat.on{color:light-dark(#0f7b6c,#4dc3a5)}
+.src{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;min-height:40px}
+.src select{height:32px!important;font-size:13px!important;max-width:150px}
+.sh .src label.ck{min-height:0}
+.help{font-size:12.5px;color:var(--mute);margin:0 0 10px;line-height:1.55}
+.help a{color:var(--pri);cursor:pointer}
+</style>
+</head>
+<body>
+<header data-tauri-drag-region>
+  <h1 id="mTw" data-tauri-drag-region><span id="mT" data-tauri-drag-region>달력</span><span class="ghost" aria-hidden="true">0000년 12월</span></h1>
+  <span id="stat" data-tauri-drag-region>캘린더를 불러오는 중…</span>
+  <span class="sp" data-tauri-drag-region></span>
+  <button class="btn" id="bToday">오늘</button>
+  <button class="nav" id="prev" aria-label="이전 달"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+  <button class="nav" id="next" aria-label="다음 달"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></button>
+  <button class="ib" id="bRef" title="새로고침" aria-label="새로고침"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg></button>
+  <button class="ib" id="bTheme" title="테마" aria-label="테마"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a10 10 0 1 1 10-10c0 2.8-2.2 4-4.5 4H15a2 2 0 0 0-1.5 3.3c.6.8.2 2.7-1.5 2.7z"/><circle cx="7.5" cy="10.5" r="1.2" fill="currentColor"/><circle cx="12" cy="7" r="1.2" fill="currentColor"/><circle cx="16.5" cy="10.5" r="1.2" fill="currentColor"/></svg></button>
+  <button class="ib" id="bSet" title="설정" aria-label="설정"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
+  <button class="ib pri" id="bAdd" title="일정 추가" aria-label="일정 추가"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+</header>
+<div id="pinB" hidden><div id="pinT"></div><button class="btn pri" id="pinBtn"></button></div>
+<div id="msg" hidden><div id="msgT"></div><button class="btn" id="msgB" hidden></button></div>
+<div id="cal">
+  <div id="wk"><div>일</div><div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div>토</div></div>
+  <div id="grid"></div>
+</div>
+
+<div class="ov" id="ovD" hidden>
+  <div class="sh" role="dialog" aria-labelledby="dT">
+    <h3 id="dT">날짜</h3>
+    <div class="dl" id="dList"></div>
+    <form id="dQuick" autocomplete="off"><input id="dIn" placeholder="이 날에 할 일 추가 (Enter)" aria-label="이 날에 할 일 추가"><select id="dCal" aria-label="추가할 캘린더"></select></form>
+    <div class="bar"><button type="button" class="btn" id="dAdd">시간 정해서 추가</button><span class="sp"></span><button type="button" class="btn" id="dClose">닫기</button></div>
+  </div>
+</div>
+
+<div class="ov" id="ovE" hidden>
+  <form class="sh" id="fE" autocomplete="off">
+    <h3 id="fT">일정 수정</h3>
+    <label>제목<input id="fSum" maxlength="300"></label>
+    <label class="ck"><input type="checkbox" id="fAll"> 하루 종일</label>
+    <div class="g2"><label>시작 날짜<input type="date" id="fSd"></label><label id="lSt">시작 시간<input type="hidden" id="fSt"><span class="tp" data-for="fSt"></span></label></div>
+    <div class="g2"><label>종료 날짜<input type="date" id="fEd"></label><label id="lEt">종료 시간<input type="hidden" id="fEt"><span class="tp" data-for="fEt"></span></label></div>
+    <label id="lCal">캘린더<select id="fCal"></select></label>
+    <p class="info" id="fCalRo"></p>
+    <label id="lLoc">장소<input id="fLoc"></label>
+    <label id="lDesc">메모<textarea id="fDesc" rows="3"></textarea></label>
+    <p class="info" id="fInfo"></p>
+    <p class="note" id="fNote" role="status"></p>
+    <div class="bar"><button type="button" class="btn danger" id="fDel">삭제</button><a id="fOpen" target="_blank" rel="noopener" hidden>Notion에서 열기</a><span class="sp"></span><button type="button" class="btn" id="fCancel">닫기</button><button class="btn pri" id="fSave">저장</button></div>
+    <div class="confirm" id="fConf" hidden>이 일정을 삭제할까요? 연결된 캘린더에서도 지워지고, 참석자가 있으면 취소 알림이 갈 수 있어요.<div class="bar"><span class="sp"></span><button type="button" class="btn" id="fNo">취소</button><button type="button" class="btn pri" id="fYes" style="background:var(--acc);border-color:var(--acc)">삭제</button></div></div>
+  </form>
+</div>
+
+<div class="ov" id="ovT" hidden>
+  <div class="sh" role="dialog" aria-labelledby="tT">
+    <h3 id="tT">테마</h3>
+    <p class="info">디자인</p>
+    <div class="thg" id="tDes"></div>
+    <hr>
+    <p class="info">밝기</p>
+    <div class="mseg" id="tMode"></div>
+    <div class="bar"><span class="sp"></span><button type="button" class="btn" id="tClose">닫기</button></div>
+  </div>
+</div>
+
+<div class="ov" id="ovS" hidden>
+  <div class="sh" role="dialog" aria-labelledby="sT">
+    <h3 id="sT">설정</h3>
+    <div id="sCals"></div>
+    <hr>
+    <div id="sDesk"></div>
+    <div class="bar"><span class="sp"></span><button type="button" class="btn" id="sClose">닫기</button></div>
+  </div>
+</div>
+<div class="ov" id="ovC" hidden>
+  <div class="sh" role="dialog" aria-labelledby="cT">
+    <h3 id="cT">캘린더 연결</h3>
+    <p class="info">Notion</p>
+    <p class="cstat" id="cNs"></p>
+    <p class="help" id="cNh">Notion <a data-url="https://www.notion.so/profile/integrations">내 통합</a>에서 <b>내부 통합</b>을 만들고 토큰을 붙여 넣으세요. 그다음 보여 줄 데이터베이스(예: 하루 계획표 &gt; 오늘 할 일) 페이지의 ⋯ 메뉴 → <b>연결</b>에서 이 통합을 추가해야 목록에 나와요.</p>
+    <form id="cNf" class="bar" autocomplete="off" style="margin:0 0 8px"><input type="password" id="cNt" placeholder="ntn_… 또는 secret_…" aria-label="Notion 통합 토큰" style="flex:1"><button class="btn pri" id="cNb">연결</button></form>
+    <div id="cNl"></div>
+    <div class="bar" id="cNa" hidden><button type="button" class="btn" id="cNr">데이터베이스 다시 불러오기</button><span class="sp"></span><button type="button" class="btn danger" id="cNx">연결 해제</button></div>
+    <hr>
+    <p class="info">Google 캘린더</p>
+    <p class="cstat" id="cGs"></p>
+    <div id="cGsetup">
+      <p class="help">Google Cloud 콘솔에서 Calendar API를 켜고 <b>데스크톱 앱</b> 유형의 OAuth 클라이언트를 만든 뒤 ID와 보안 비밀을 넣어 주세요. 자세한 방법은 <a data-url="https://github.com/kloid99/Calendar-widgets#google-캘린더-연결">README</a>에 있어요.</p>
+      <label>클라이언트 ID<input id="cGi" autocomplete="off" placeholder="….apps.googleusercontent.com"></label>
+      <label>클라이언트 보안 비밀<input type="password" id="cGk" autocomplete="off" placeholder="GOCSPX-…"></label>
+    </div>
+    <div class="bar"><button type="button" class="btn pri" id="cGb">Google로 로그인</button><span class="sp"></span><button type="button" class="btn danger" id="cGx" hidden>연결 해제</button></div>
+    <p class="note" id="cNote" role="status"></p>
+    <div class="bar"><span class="sp"></span><button type="button" class="btn" id="cClose">닫기</button></div>
+  </div>
+</div>
+<div id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
