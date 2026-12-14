@@ -311,7 +311,7 @@ document.addEventListener('keydown',e=>{
 // ---------- settings ----------
 function renderSettings(){
   const groups={};for(const c of st.cals){const g=c.provider==='notion'?'Notion':(c.provider==='google'?'Google · ':'')+c.email;(groups[g]=groups[g]||[]).push(c)}
-  let h='<p class="info">시간 표시</p>'+[['12','12시간','오전 9:00'],['24','24시간','09:00']].map(([v,l,x])=>`<label class="ck"><input type="radio" name="clock" value="${v}"${curClock===v?' checked':''}> ${l} <small>${x}</small></label>`).join('')
+  let h='<p class="info">시간 표시</p>'+[['12','12시간','오전 9:00'],['24','24시간','24:00']].map(([v,l,x])=>`<label class="ck"><input type="radio" name="clock" value="${v}"${curClock===v?' checked':''}> ${l} <small>${x}</small></label>`).join('')
     +'<hr><p class="info">캘린더 연동</p>';
   if(!st.cals.length)h+='<p class="info">캘린더를 불러오면 여기에 나와요.</p>';
   for(const g in groups)h+=`<div class="grp">${esc(g)}</div>`+groups[g].map(c=>`<label class="ck"><input type="checkbox" data-k="${esc(c.key)}"${hidden.has(c.key)?'':' checked'}><span class="dot" style="background:${c.color}"></span>${esc(c.name)}${c.ro?' <small style="color:var(--mute)">읽기 전용</small>':''}</label>`).join('');
@@ -346,7 +346,9 @@ F('bTheme').addEventListener('click',()=>{renderTheme();F('ovT').hidden=false;co
 F('tClose').addEventListener('click',()=>F('ovT').hidden=true);
 F('ovT').addEventListener('click',e=>{if(e.target===F('ovT'))F('ovT').hidden=true});
 F('ovT').addEventListener('change',e=>{const t=e.target;if(!t.checked)return;if(t.name==='design'){curDesign=t.value;store.set('design',curDesign)}else if(t.name==='theme'){curTheme=t.value;store.set('theme',curTheme)}else return;applyTheme();cancelAnimationFrame(render.raf);render.raf=requestAnimationFrame(render)});
-F('bSet').addEventListener('click',()=>{renderSettings();F('ovS').hidden=false;F('sClose').focus()});
+// 설정 창은 항상 맨 위부터 보이게 연다 (닫기 버튼에 초점을 줘도 스크롤하지 않음)
+function openSettings(){renderSettings();F('ovS').hidden=false;const sh=F('ovS').querySelector('.sh');sh.scrollTop=0;F('sClose').focus({preventScroll:true})}
+F('bSet').addEventListener('click',openSettings);
 F('sClose').addEventListener('click',()=>F('ovS').hidden=true);
 F('ovS').addEventListener('click',e=>{if(e.target===F('ovS'))F('ovS').hidden=true});
 F('sCals').addEventListener('change',e=>{if(e.target.name==='clock'){if(e.target.checked){curClock=e.target.value;store.set('clock',curClock);tpAll();render()}return}if(e.target.name==='theme'){if(e.target.checked){curTheme=e.target.value;store.set('theme',curTheme);applyTheme()}return}const k=e.target.dataset.k;if(!k)return;e.target.checked?hidden.delete(k):hidden.add(k);store.set('hidden',[...hidden]);render()});
@@ -426,7 +428,7 @@ if(TAURI){
   mcp=backend;
   TAURI.event.listen('app-event',ev=>{const k=ev.payload;
     if(k==='refresh')refresh();
-    else if(k==='settings'){F('ovC').hidden=true;renderSettings();F('ovS').hidden=false}
+    else if(k==='settings'){F('ovC').hidden=true;openSettings()}
     else if(k==='connect')openConnect()});
   loadCfg().then(c=>{watch();if(c&&!c.notion.connected&&!c.google.connected)openConnect()});
 }else{st.loading=false;st.err={code:'none',message:'설치한 앱에서 열어야 캘린더를 불러올 수 있어요.'};render()}
