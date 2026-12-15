@@ -1,0 +1,9 @@
+{
+  "name": "calendar-widget-auth",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Calendar Widget의 Notion 로그인 중계 함수 (Vercel)",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node test/run.js" }
+}

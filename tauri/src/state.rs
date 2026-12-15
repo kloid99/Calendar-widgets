@@ -71,6 +71,8 @@ pub struct AppState {
     pub cfg: Mutex<Config>,
     secrets: Mutex<HashMap<String, String>>,
     pub google_token: Mutex<Option<(String, Instant)>>,
+    /// 노션 토큰 갱신을 한 번에 하나만 하게 한다 (갱신하면 이전 갱신 토큰이 무효가 되므로).
+    pub notion_lock: tokio::sync::Mutex<()>,
     pub http: reqwest::Client,
 }
 
@@ -97,6 +99,7 @@ impl AppState {
             cfg: Mutex::new(cfg),
             secrets: Mutex::new(secrets),
             google_token: Mutex::new(None),
+            notion_lock: tokio::sync::Mutex::new(()),
             http,
         }
     }

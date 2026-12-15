@@ -2,6 +2,7 @@
 //! 통합에 공유된 데이터베이스(데이터 소스)의 페이지 하나를 일정 하나로 본다.
 //! 제목 속성 = 일정 제목, 고른 날짜 속성 = 일정 기간.
 
+use crate::oauth::{self, rand_b64};
 use crate::state::{add_days_ymd, AppErr, AppState, NotionSource, Res};
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -11,7 +12,18 @@ const VERSION: &str = "2025-09-03";
 pub const ACCOUNT: &str = "notion";
 pub const SCHEMA: u8 = 2;
 
+/// 로그인으로 받은 토큰은 만료될 수 있어서, 인증 오류(401)가 나면 갱신 토큰으로 한 번 갱신하고 다시 시도한다.
 async fn api(st: &AppState, token: &str, method: Method, path: &str, body: Option<Value>) -> Res<Value> {
+    match api_once(st, token, method.clone(), path, body.clone()).await {
+        Err(e) if e.code == "notion_auth" => match refresh_tokens(st, token).await {
+            Some(fresh) => api_once(st, &fresh, method, path, body).await,
+            None => Err(e),
+        },
+        r => r,
+    }
+}
+
+async fn api_once(st: &AppState, token: &str, method: Method, path: &str, body: Option<Value>) -> Res<Value> {
     let mut rb = st
         .http
         .request(method, format!("{BASE}{path}"))
@@ -31,7 +43,7 @@ async fn api(st: &AppState, token: &str, method: Method, path: &str, body: Optio
     }
     let msg = j["message"].as_str().unwrap_or("").to_string();
     Err(match status {
-        401 => AppErr::new("notion_auth", "Notion 토큰이 올바르지 않거나 만료됐어요. 연결 설정에서 다시 넣어 주세요."),
+        401 => AppErr::new("notion_auth", "Notion 로그인이 만료됐거나 토큰이 올바르지 않아요. 연결 설정에서 다시 로그인해 주세요."),
         429 => AppErr::new("rate_limited", "Notion 요청이 많아 잠시 쉬는 중이에요."),
         403 | 404 => AppErr::new("notion_access", format!("Notion이 이 데이터베이스에 접근하지 못했어요. 통합이 연결돼 있는지 확인해 주세요. ({msg})")),
         _ => AppErr::new("tool_error", format!("Notion이 거절했어요: {msg}")),
@@ -42,6 +54,83 @@ fn plain(rich: &Value) -> String {
     rich.as_array()
         .map(|a| a.iter().filter_map(|t| t["plain_text"].as_str()).collect::<String>())
         .unwrap_or_default()
+}
+
+fn save_tokens(st: &AppState, j: &Value) -> Res<()> {
+    let access = j["access_token"].as_str().unwrap_or_default();
+    if access.is_empty() {
+        return Err(AppErr::new("notion_setup", "Notion이 토큰을 주지 않았어요. 다시 로그인해 주세요."));
+    }
+    st.set_secret("notion_token", Some(access))?;
+    if let Some(r) = j["refresh_token"].as_str().filter(|r| !r.is_empty()) {
+        st.set_secret("notion_refresh", Some(r))?;
+    }
+    Ok(())
+}
+
+/// 갱신 토큰으로 새 토큰을 받아 저장하고 새 액세스 토큰을 돌려준다. 갱신할 수 없으면 None.
+/// `used`는 방금 거절당한 토큰이다. 다른 요청이 이미 갱신했다면 그 값을 그대로 쓴다.
+async fn refresh_tokens(st: &AppState, used: &str) -> Option<String> {
+    if !oauth::notion_builtin() || st.secret("notion_refresh").is_empty() {
+        return None;
+    }
+    let _g = st.notion_lock.lock().await;
+    let cur = st.secret("notion_token");
+    if !cur.is_empty() && cur != used {
+        return Some(cur);
+    }
+    let rt = st.secret("notion_refresh");
+    let r = st
+        .http
+        .post(format!("{}/api/notion/refresh", oauth::AUTH_BASE))
+        .json(&json!({ "refresh_token": rt }))
+        .send()
+        .await
+        .ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    let j: Value = r.json().await.ok()?;
+    save_tokens(st, &j).ok()?;
+    j["access_token"].as_str().map(String::from)
+}
+
+/// 브라우저로 Notion 로그인을 하고, 돌아온 코드를 중계 서버에서 토큰으로 바꿔 저장한다.
+pub async fn login(st: &AppState, open: impl Fn(&str) -> Result<(), String>) -> Res<()> {
+    let setup = |m: &str| AppErr::new("notion_setup", m.to_string());
+    if !oauth::notion_builtin() {
+        return Err(setup("이 앱에는 Notion 로그인 정보가 들어 있지 않아요. 연결 설정의 고급 설정에서 통합 토큰을 넣어 주세요."));
+    }
+    oauth::reset_cancel();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| setup(&format!("로그인 창을 준비하지 못했어요: {e}")))?;
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    // 서버는 state의 앞부분(포트)을 보고 이 PC의 앱으로 돌려보낸다.
+    let state = format!("{port}.{}", rand_b64(16));
+    let redirect = format!("{}/api/notion/callback", oauth::AUTH_BASE);
+    let auth = url::Url::parse_with_params(
+        "https://api.notion.com/v1/oauth/authorize",
+        &[("client_id", oauth::NOTION_ID), ("redirect_uri", redirect.as_str()), ("response_type", "code"), ("owner", "user"), ("state", state.as_str())],
+    )
+    .map_err(|e| setup(&e.to_string()))?;
+    open(auth.as_str()).map_err(|e| setup(&format!("브라우저를 열지 못했어요: {e}")))?;
+    let s2 = state.clone();
+    let code = tauri::async_runtime::spawn_blocking(move || oauth::wait_for_code(listener, &s2, "Notion", "notion_setup"))
+        .await
+        .map_err(|_| setup("로그인을 기다리다 문제가 생겼어요."))??;
+    let r = st
+        .http
+        .post(format!("{}/api/notion/token", oauth::AUTH_BASE))
+        .json(&json!({ "code": code }))
+        .send()
+        .await
+        .map_err(|_| AppErr::new("offline", "로그인 서버에 연결할 수 없어요. 인터넷 연결을 확인해 주세요."))?;
+    let ok = r.status().is_success();
+    let j: Value = r.json().await.unwrap_or(Value::Null);
+    if !ok {
+        let m = j["error"].as_str().unwrap_or("알 수 없는 오류");
+        return Err(setup(&format!("Notion 로그인을 마치지 못했어요: {m}")));
+    }
+    save_tokens(st, &j)
 }
 
 /// 토큰이 맞는지 확인한다.

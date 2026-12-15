@@ -29,7 +29,7 @@ sha2 = "0.10"
 base64 = "0.22"
 rand = "0.8"
 tauri-plugin-notification = "2"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "sync"] }
 tauri-plugin-updater = "2"
 
 [profile.release]
