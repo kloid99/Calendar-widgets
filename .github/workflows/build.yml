@@ -25,23 +25,40 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: tauri
 
       - run: npm ci
 
       - name: Unit tests
-        run: cargo test --lib --manifest-path src-tauri/Cargo.toml
+        run: cargo test --lib --manifest-path tauri/Cargo.toml
 
       - name: Build installer
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: npm run build
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: CalendarWidget-windows
-          path: src-tauri/target/release/bundle/nsis/*.exe
+          path: tauri/target/release/bundle/nsis/*.exe
 
-      - name: Attach installer to release
+      # 태그(v1.2.3)를 푸시하면: 서명해서 빌드하고, 설치 파일과 업데이트 정보(latest.json)를 릴리스에 올린다.
+      # 저장소 Settings > Secrets and variables > Actions 에 TAURI_SIGNING_PRIVATE_KEY 가 있어야 한다.
+      - name: Build signed installer
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build --config tauri/tauri.updater.conf.json
+
+      - name: Make latest.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/make-latest-json.js ${{ github.ref_name }}
+
+      - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: src-tauri/target/release/bundle/nsis/*.exe
+          files: |
+            tauri/target/release/bundle/nsis/*-setup.exe
+            tauri/target/release/bundle/nsis/latest.json
