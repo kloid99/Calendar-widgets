@@ -351,14 +351,15 @@ function renderDay(){
   F('dList').innerHTML=ev.length?ev.map(e=>`<div class="drow${e.done?' done':''}">${e.done===null||e.cal.ro?'':`<button class="chk" role="checkbox" aria-checked="${e.done}" aria-label="${esc(e.summary)} 완료" data-done="${esc(e.cal.key+'/'+e.id)}" style="--c:${e.cal.color}"></button>`}<button class="row" style="--c:${e.cal.color}" data-id="${esc(e.cal.key+'/'+e.id)}"><i></i><span>${esc(e.summary)}<small>${esc(e.cal.name)}${e.rec?' · 반복':''}</small></span><span class="h"${isPast(e,now)?' style="opacity:.6"':''}>${esc(timeLabel(e,d))}</span></button></div>`).join(''):`<div class="none">${st.loading&&!st.at?'불러오는 중…':'일정 없음'}</div>`;
   const w=writable();
   F('dCal').innerHTML=w.length?calOpts(defCal()):'<option>캘린더 없음</option>';
-  F('dIn').disabled=!w.length||!mcp;
+  const lock=!w.length||!mcp;F('dIn').readOnly=lock;F('dIn').classList.toggle('locked',lock);F('dIn').value=lock?'':F('dIn').value;F('dIn').placeholder=lock?'먼저 캘린더를 연결해 주세요':'이 날에 할 일 추가 (Enter)';F('dIn').setAttribute('aria-label',F('dIn').placeholder);F('dCal').disabled=lock;
 }
-function openDay(k){st.sel=k;render();renderDay();F('ovD').hidden=false;setTimeout(()=>F('dIn').disabled?F('dClose').focus():F('dIn').focus(),0)}
+function openDay(k){st.sel=k;render();renderDay();F('ovD').hidden=false;setTimeout(()=>F('dIn').readOnly?F('dClose').focus():F('dIn').focus(),0)}
 F('dClose').addEventListener('click',()=>F('ovD').hidden=true);
 F('ovD').addEventListener('click',e=>{if(e.target===F('ovD'))F('ovD').hidden=true});
 F('dList').addEventListener('click',e=>{const k=e.target.closest('.chk');if(k){toggleDone(k.dataset.done);return}const b=e.target.closest('.row');if(!b)return;const ev=find(b.dataset.id);if(ev){F('ovD').hidden=true;openSheet(ev)}});
 F('dAdd').addEventListener('click',()=>{F('ovD').hidden=true;openSheet(null)});
 F('dCal').addEventListener('change',e=>store.set('defCal',e.target.value));
+F('dIn').addEventListener('click',()=>{if(F('dIn').readOnly&&window.__TAURI__){F('ovD').hidden=true;openConnect()}});
 F('dQuick').addEventListener('submit',async e=>{e.preventDefault();const t=F('dIn').value.trim();if(!t||busy)return;
   const cal=st.cals.find(c=>c.key===F('dCal').value);if(!cal)return;
   const d=parseYmd(st.sel);F('dIn').value='';
@@ -621,19 +622,20 @@ function renderConnect(){
   const c=appCfg;if(!c)return;
   const n=c.notion,g=c.google;
   F('cNs').textContent=n.connected?`연결됨 · 데이터베이스 ${n.sources.length}개를 찾았어요.`:'연결 안 됨';F('cNs').classList.toggle('on',n.connected);
-  F('cNf').hidden=n.connected;F('cNh').hidden=n.connected&&n.sources.length>0;F('cNa').hidden=!n.connected;
+  F('cNadv').hidden=n.connected;F('cNadv').classList.toggle('nosum',!n.builtin);if(!n.builtin)F('cNadv').open=true;
+  F('cNL').hidden=n.connected||!n.builtin;F('cNlh').hidden=F('cNL').hidden;F('cNa').hidden=!n.connected;
   F('cNl').innerHTML=!n.connected?'':n.sources.length?'<p class="info" style="margin-top:6px">달력에 보여 줄 데이터베이스</p>'+n.sources.map(s=>{
     const dis=!s.dateProps.length;
     const sel=s.dateProps.length>1?`<select data-src="${esc(s.id)}" aria-label="${esc(s.name)} 날짜 속성">${s.dateProps.map(p=>`<option${p===s.dateProp?' selected':''}>${esc(p)}</option>`).join('')}</select>`:`<small style="color:var(--mute)">${dis?'날짜 속성 없음':esc(s.dateProps[0])}</small>`;
     return `<div class="src"><input type="checkbox" class="ck" data-src="${esc(s.id)}"${s.enabled&&!dis?' checked':''}${dis?' disabled':''} aria-label="${esc(s.name)} 표시" style="width:18px;height:18px;accent-color:var(--pri)"><span>${esc(s.name)}</span>${sel}</div>`}).join('')
     :'<p class="help">통합에 공유된 데이터베이스가 없어요. Notion에서 데이터베이스 페이지 ⋯ → 연결 → 이 통합을 추가한 뒤 “다시 불러오기”를 눌러 주세요.</p>';
   F('cGs').textContent=g.connected?`연결됨 · ${g.email||''}`:'연결 안 됨';F('cGs').classList.toggle('on',g.connected);
-  F('cGsetup').hidden=g.connected;F('cGx').hidden=!g.connected;F('cGb').textContent=g.connected?'다시 로그인':'Google로 로그인';
+  F('cGadv').hidden=g.connected;F('cGadv').classList.toggle('nosum',!g.builtin);if(!g.builtin)F('cGadv').open=true;F('cGx').hidden=!g.connected;F('cGb').textContent=g.connected?'다시 로그인':'Google로 로그인';
   if(!g.connected){if(!F('cGi').value)F('cGi').value=g.clientId||'';F('cGk').placeholder=g.hasSecret?'저장됨 (바꿀 때만 입력)':'GOCSPX-…'}
 }
 async function openConnect(){
   F('ovS').hidden=true;cNote('');await loadCfg();renderConnect();F('ovC').hidden=false;
-  setTimeout(()=>(appCfg&&!appCfg.notion.connected?F('cNt'):F('cClose')).focus(),0);
+  setTimeout(()=>(appCfg&&!appCfg.notion.connected?(appCfg.notion.builtin?F('cNlogin'):F('cNt')):F('cClose')).focus(),0);
 }
 function dropCache(){try{for(const k of Object.keys(localStorage))if(k.startsWith('ncw.cache.'))localStorage.removeItem(k)}catch(e){}}
 async function cRun(btn,cmd,args,okMsg){
@@ -644,6 +646,11 @@ async function cRun(btn,cmd,args,okMsg){
 }
 F('cNf').addEventListener('submit',async e=>{e.preventDefault();const t=F('cNt').value.trim();if(!t){cNote('토큰을 붙여 넣어 주세요.');return}
   if(await cRun(F('cNb'),'notion_connect',{token:t},'Notion을 연결했어요.'))F('cNt').value=''});
+F('cNlogin').addEventListener('click',async e=>{
+  const btn=e.currentTarget;cNote('브라우저에서 Notion 로그인을 마치면 여기로 돌아와요.');F('cNc').hidden=false;
+  try{if(await cRun(btn,'notion_login',{},'Notion에 로그인했어요.'))cNote('')}finally{F('cNc').hidden=true}
+});
+F('cNc').addEventListener('click',()=>{invoke('login_cancel').catch(()=>{})});
 F('cNr').addEventListener('click',e=>cRun(e.currentTarget,'notion_reload',{},'목록을 새로 불러왔어요.'));
 F('cNx').addEventListener('click',e=>cRun(e.currentTarget,'notion_disconnect',{},'Notion 연결을 해제했어요.'));
 F('cNl').addEventListener('change',async e=>{const t=e.target,id=t.dataset.src;if(!id)return;
@@ -654,15 +661,16 @@ F('cGb').addEventListener('click',async e=>{
   const btn=e.currentTarget; // await 뒤에는 e.currentTarget이 null이 된다
   const g=appCfg&&appCfg.google;
   if(!g||!g.connected){const id=F('cGi').value.trim(),k=F('cGk').value.trim();
-    if(!id){cNote('클라이언트 ID를 넣어 주세요.');return}
-    if(!k&&!g.hasSecret){cNote('클라이언트 보안 비밀을 넣어 주세요.');return}
-    try{appCfg=await invoke('google_set_client',{clientId:id,clientSecret:k})}catch(err){cNote((err&&err.message)||'저장하지 못했어요.');return}
+    const own=!g.builtin||id||k; // 기본 로그인이 있으면 직접 넣은 값이 있을 때만 그 값을 쓴다
+    if(own&&!id){cNote('클라이언트 ID를 넣어 주세요.');return}
+    if(own&&!k&&!g.hasSecret){cNote('클라이언트 보안 비밀을 넣어 주세요.');return}
+    if(own)try{appCfg=await invoke('google_set_client',{clientId:id,clientSecret:k})}catch(err){cNote((err&&err.message)||'저장하지 못했어요.');return}
     F('cGk').value='';}
   cNote('브라우저에서 Google 로그인을 마치면 여기로 돌아와요.');
   F('cGc').hidden=false;
   try{await cRun(btn,'google_connect',{},'Google 캘린더를 연결했어요.')}finally{F('cGc').hidden=true}
 });
-F('cGc').addEventListener('click',()=>{invoke('google_cancel').catch(()=>{})});
+F('cGc').addEventListener('click',()=>{invoke('login_cancel').catch(()=>{})});
 F('cGx').addEventListener('click',e=>cRun(e.currentTarget,'google_disconnect',{},'Google 연결을 해제했어요.'));
 F('cClose').addEventListener('click',()=>F('ovC').hidden=true);
 F('ovC').addEventListener('click',e=>{if(e.target===F('ovC'))F('ovC').hidden=true;const a=e.target.closest('a[data-url]');if(a){e.preventDefault();invoke('open_url',{url:a.dataset.url}).catch(()=>{})}});

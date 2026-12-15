@@ -49,6 +49,11 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # 로그인 기능에 필요한 값. 비어 있으면 해당 로그인은 '고급 설정'으로만 쓸 수 있다.
+          NCW_GOOGLE_CLIENT_ID: ${{ secrets.NCW_GOOGLE_CLIENT_ID }}
+          NCW_GOOGLE_CLIENT_SECRET: ${{ secrets.NCW_GOOGLE_CLIENT_SECRET }}
+          NCW_NOTION_CLIENT_ID: ${{ secrets.NCW_NOTION_CLIENT_ID }}
+          NCW_AUTH_BASE: ${{ vars.NCW_AUTH_BASE }}
         run: npx tauri build --config tauri/tauri.updater.conf.json
 
       - name: Make latest.json

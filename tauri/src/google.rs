@@ -1,22 +1,15 @@
 //! Google 캘린더 API 연동.
 //! 로그인은 설치형 앱용 OAuth(루프백 주소 + PKCE)로, 사용자가 만든 '데스크톱 앱' 클라이언트를 쓴다.
 
+use crate::oauth::{self, rand_b64};
 use crate::state::{AppErr, AppState, Res};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rand::RngCore;
 use reqwest::Method;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// 로그인을 기다리는 중에 사용자가 취소했는지.
-static CANCEL: AtomicBool = AtomicBool::new(false);
-pub fn cancel_login() {
-    CANCEL.store(true, Ordering::SeqCst);
-}
 
 pub const ACCOUNT: &str = "google";
 const API: &str = "https://www.googleapis.com/calendar/v3";
@@ -34,21 +27,24 @@ pub fn connected(st: &AppState) -> bool {
     !st.secret("google_refresh").is_empty()
 }
 
-fn rand_b64(n: usize) -> String {
-    let mut b = vec![0u8; n];
-    rand::thread_rng().fill_bytes(&mut b);
-    URL_SAFE_NO_PAD.encode(b)
+/// 쓸 클라이언트 값. 사용자가 고급 설정에 넣은 값이 있으면 그것을, 없으면 앱에 내장된 값을 쓴다.
+fn creds(st: &AppState) -> (String, String) {
+    let id = st.cfg().google_client_id;
+    let secret = st.secret("google_secret");
+    if !id.is_empty() && !secret.is_empty() {
+        (id, secret)
+    } else {
+        (oauth::GOOGLE_ID.to_string(), oauth::GOOGLE_SECRET.to_string())
+    }
 }
 
 /// 브라우저 로그인을 띄우고, 루프백 주소로 돌아온 코드를 토큰으로 바꾼다.
 pub async fn connect(st: &AppState, open: impl Fn(&str) -> Result<(), String>) -> Res<()> {
-    let cfg = st.cfg();
-    let client_id = cfg.google_client_id.clone();
-    let secret = st.secret("google_secret");
+    let (client_id, secret) = creds(st);
     if client_id.is_empty() || secret.is_empty() {
-        return Err(AppErr::new("google_setup", "클라이언트 ID와 보안 비밀을 먼저 넣어 주세요."));
+        return Err(AppErr::new("google_setup", "이 앱에는 Google 로그인 정보가 들어 있지 않아요. 연결 설정의 고급 설정에서 클라이언트 ID와 보안 비밀을 넣어 주세요."));
     }
-    CANCEL.store(false, Ordering::SeqCst);
+    oauth::reset_cancel();
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| AppErr::new("google_setup", format!("로그인 창을 준비하지 못했어요: {e}")))?;
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     let redirect = format!("http://127.0.0.1:{port}");
@@ -73,7 +69,7 @@ pub async fn connect(st: &AppState, open: impl Fn(&str) -> Result<(), String>) -
     open(auth.as_str()).map_err(|e| AppErr::new("google_setup", format!("브라우저를 열지 못했어요: {e}")))?;
 
     let st_clone = state.clone();
-    let code = tauri::async_runtime::spawn_blocking(move || wait_for_code(listener, &st_clone))
+    let code = tauri::async_runtime::spawn_blocking(move || oauth::wait_for_code(listener, &st_clone, "Google", "google_setup"))
         .await
         .map_err(|_| AppErr::new("google_setup", "로그인을 기다리다 문제가 생겼어요."))??;
 
@@ -115,49 +111,6 @@ pub async fn connect(st: &AppState, open: impl Fn(&str) -> Result<(), String>) -
     Ok(())
 }
 
-fn wait_for_code(listener: TcpListener, state: &str) -> Res<String> {
-    listener.set_nonblocking(true).ok();
-    let deadline = Instant::now() + Duration::from_secs(300);
-    while Instant::now() < deadline {
-        if CANCEL.load(Ordering::SeqCst) {
-            return Err(AppErr::new("google_setup", "Google 로그인을 취소했어요."));
-        }
-        let (mut sock, _) = match listener.accept() {
-            Ok(x) => x,
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(150));
-                continue;
-            }
-        };
-        sock.set_nonblocking(false).ok();
-        sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
-        let mut buf = vec![0u8; 8192];
-        let n = sock.read(&mut buf).unwrap_or(0);
-        let req = String::from_utf8_lossy(&buf[..n]).to_string();
-        let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
-        let u = url::Url::parse(&format!("http://127.0.0.1{path}")).ok();
-        let get = |k: &str| u.as_ref().and_then(|u| u.query_pairs().find(|(a, _)| a == k).map(|(_, v)| v.to_string()));
-        let (code, err, got_state) = (get("code"), get("error"), get("state"));
-        if code.is_none() && err.is_none() {
-            let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            continue;
-        }
-        let good = code.is_some() && got_state.as_deref() == Some(state);
-        let msg = if good { "Google 캘린더를 연결했어요. 이 창을 닫고 위젯으로 돌아가세요." } else { "로그인을 마치지 못했어요. 위젯에서 다시 시도해 주세요." };
-        let html = format!("<!doctype html><meta charset=utf-8><title>캘린더 위젯</title><body style=\"font:16px system-ui;padding:40px\">{msg}</body>");
-        let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).as_bytes());
-        if good {
-            return Ok(code.unwrap());
-        }
-        return Err(AppErr::new("google_setup", match err.as_deref() {
-            Some("access_denied") => "Google 로그인을 취소했어요.".to_string(),
-            Some(e) => format!("Google 로그인 오류: {e}"),
-            None => "로그인 확인 값이 맞지 않아요. 다시 시도해 주세요.".to_string(),
-        }));
-    }
-    Err(AppErr::new("google_setup", "로그인을 5분 안에 마치지 않아 취소했어요."))
-}
-
 pub async fn disconnect(st: &AppState) -> Res<()> {
     let refresh = st.secret("google_refresh");
     if !refresh.is_empty() {
@@ -179,8 +132,7 @@ async fn access_token(st: &AppState) -> Res<String> {
     if refresh.is_empty() {
         return Err(expired());
     }
-    let client_id = st.cfg().google_client_id;
-    let secret = st.secret("google_secret");
+    let (client_id, secret) = creds(st);
     let r = st
         .http
         .post(TOKEN_URL)

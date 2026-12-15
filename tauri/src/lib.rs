@@ -1,6 +1,7 @@
 mod desk;
 mod google;
 mod notion;
+mod oauth;
 mod state;
 
 use serde_json::{json, Value};
@@ -27,9 +28,10 @@ fn cfg_view(app: &AppHandle, st: &AppState) -> Value {
         "shortcut": c.shortcut,
         "shortcutOk": !c.shortcut || app.global_shortcut().is_registered(SHORTCUT),
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
-        "notion": {"connected": !st.secret("notion_token").is_empty(), "sources": c.notion_sources},
+        "notion": {"connected": !st.secret("notion_token").is_empty(), "sources": c.notion_sources, "builtin": oauth::notion_builtin(), "viaLogin": !st.secret("notion_refresh").is_empty()},
         "google": {
             "connected": google::connected(st),
+            "builtin": oauth::google_builtin(),
             "email": c.google_email,
             "clientId": c.google_client_id,
             "hasSecret": !st.secret("google_secret").is_empty()
@@ -162,6 +164,19 @@ async fn notion_connect(app: AppHandle, state: State<'_, AppState>, token: Strin
     let token = token.trim().to_string();
     notion::check_token(st, &token).await?;
     st.set_secret("notion_token", Some(&token))?;
+    // 직접 넣은 토큰이므로 로그인으로 받은 갱신 토큰은 지운다.
+    st.set_secret("notion_refresh", None)?;
+    let sources = notion::reload_sources(st, &token).await?;
+    st.update_cfg(|c| c.notion_sources = sources)?;
+    Ok(cfg_view(&app, st))
+}
+
+#[tauri::command]
+async fn notion_login(app: AppHandle, state: State<'_, AppState>) -> Res<Value> {
+    let st = state.inner();
+    let opener = app.clone();
+    notion::login(st, move |u| opener.opener().open_url(u, None::<&str>).map_err(|e| e.to_string())).await?;
+    let token = notion_token(st)?;
     let sources = notion::reload_sources(st, &token).await?;
     st.update_cfg(|c| c.notion_sources = sources)?;
     Ok(cfg_view(&app, st))
@@ -191,6 +206,7 @@ fn notion_set_source(app: AppHandle, state: State<'_, AppState>, id: String, ena
 #[tauri::command]
 fn notion_disconnect(app: AppHandle, state: State<'_, AppState>) -> Res<Value> {
     state.set_secret("notion_token", None)?;
+    state.set_secret("notion_refresh", None)?;
     state.update_cfg(|c| c.notion_sources.clear())?;
     Ok(cfg_view(&app, &state))
 }
@@ -248,8 +264,8 @@ async fn update_install(app: AppHandle) -> Res<()> {
 }
 
 #[tauri::command]
-fn google_cancel() {
-    google::cancel_login();
+fn login_cancel() {
+    oauth::cancel_login();
 }
 
 #[tauri::command]
@@ -457,13 +473,14 @@ pub fn run() {
             cal_update,
             cal_delete,
             notion_connect,
+            notion_login,
             notion_reload,
             notion_set_source,
             notion_disconnect,
             google_set_client,
             google_connect,
             google_disconnect,
-            google_cancel,
+            login_cancel,
             update_check,
             update_install,
             win_set,

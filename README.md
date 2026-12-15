@@ -83,6 +83,18 @@ Google은 앱마다 OAuth 클라이언트가 필요해서, 처음 한 번 Google
 
 내 PC에서 서명해 빌드하려면 `TAURI_SIGNING_PRIVATE_KEY`에 키 파일 경로를 넣고 `npm run release`를 실행해요. 그냥 `npm run build`는 서명 없이 설치 파일만 만들어요.
 
+## "계정으로 로그인" 설정 (운영자용)
+
+앱에 "Google로 로그인" / "Notion으로 로그인" 버튼이 동작하려면, 빌드할 때 아래 값이 들어가야 해요. 없으면 그 버튼은 숨겨지고 "고급 설정"의 직접 입력 방식만 써요. 사용자가 고급 설정에 넣은 값이 있으면 그 값이 우선이에요.
+
+| 값 | 어디서 | 설명 |
+| --- | --- | --- |
+| `NCW_GOOGLE_CLIENT_ID`, `NCW_GOOGLE_CLIENT_SECRET` | GitHub Secrets | Google Cloud의 "데스크톱 앱" OAuth 클라이언트. 데스크톱 앱용 시크릿은 구글 기준으로 비밀이 아니지만 저장소에는 넣지 않아요. |
+| `NCW_NOTION_CLIENT_ID` | GitHub Secrets | Notion 공개 통합의 클라이언트 ID (공개되는 값). 시크릿은 서버에만 둬요. |
+| `NCW_AUTH_BASE` | GitHub Variables | 중계 서버 주소. 예: `https://내도메인` (끝에 `/` 없이, `https://`만 허용) |
+
+태그 릴리스 빌드(`v*`)에만 이 값들이 들어가요. 내 PC에서 빌드할 때는 같은 이름의 환경변수를 설정하고 `npm run release`를 실행하세요. 중계 서버는 [`server/`](server/README.md)를 Vercel에 배포해요.
+
 ## 저장 위치와 보안
 
 - 설정: `%APPDATA%\io.github.kloid99.calendarwidget\config.json`
@@ -125,9 +137,11 @@ tauri/src/
   lib.rs            앱 시작, 트레이, 단축키, 화면에서 부르는 명령
   notion.rs         Notion API 연동
   google.rs         Google Calendar API + OAuth 로그인
+  oauth.rs          로그인 공통 (내장 값, 임시 로컬 주소로 코드 받기)
   desk.rs           바탕화면 고정 / 항상 위 / 보통 창
   state.rs          설정·토큰 저장 (DPAPI 암호화)
-scripts/            아이콘 생성 스크립트
+server/             Notion 로그인 중계 함수 (Vercel)
+scripts/            아이콘 생성 스크립트, 릴리스 도구
 ```
 
 ## 라이선스
