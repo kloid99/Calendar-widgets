@@ -1,0 +1,22 @@
+{
+  "identifier": "io.github.kloid99.calendarwidget.dev",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "캘린더 위젯 (개발)",
+        "width": 780,
+        "height": 660,
+        "minWidth": 300,
+        "minHeight": 260,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "visible": false,
+        "skipTaskbar": false,
+        "resizable": true,
+        "maximizable": false
+      }
+    ]
+  }
+}

@@ -1,0 +1,416 @@
+//! Notion 공식 API (내부 통합 토큰) 연동.
+//! 통합에 공유된 데이터베이스(데이터 소스)의 페이지 하나를 일정 하나로 본다.
+//! 제목 속성 = 일정 제목, 고른 날짜 속성 = 일정 기간.
+
+use crate::state::{add_days_ymd, AppErr, AppState, NotionSource, Res};
+use reqwest::Method;
+use serde_json::{json, Value};
+
+const BASE: &str = "https://api.notion.com/v1";
+const VERSION: &str = "2025-09-03";
+pub const ACCOUNT: &str = "notion";
+pub const SCHEMA: u8 = 2;
+
+async fn api(st: &AppState, token: &str, method: Method, path: &str, body: Option<Value>) -> Res<Value> {
+    let mut rb = st
+        .http
+        .request(method, format!("{BASE}{path}"))
+        .bearer_auth(token)
+        .header("Notion-Version", VERSION);
+    if let Some(b) = body {
+        rb = rb.json(&b);
+    }
+    let r = rb
+        .send()
+        .await
+        .map_err(|_| AppErr::new("offline", "Notion에 연결할 수 없어요. 인터넷 연결을 확인해 주세요."))?;
+    let status = r.status().as_u16();
+    let j: Value = r.json().await.unwrap_or(Value::Null);
+    if (200..300).contains(&status) {
+        return Ok(j);
+    }
+    let msg = j["message"].as_str().unwrap_or("").to_string();
+    Err(match status {
+        401 => AppErr::new("notion_auth", "Notion 토큰이 올바르지 않거나 만료됐어요. 연결 설정에서 다시 넣어 주세요."),
+        429 => AppErr::new("rate_limited", "Notion 요청이 많아 잠시 쉬는 중이에요."),
+        403 | 404 => AppErr::new("notion_access", format!("Notion이 이 데이터베이스에 접근하지 못했어요. 통합이 연결돼 있는지 확인해 주세요. ({msg})")),
+        _ => AppErr::new("tool_error", format!("Notion이 거절했어요: {msg}")),
+    })
+}
+
+fn plain(rich: &Value) -> String {
+    rich.as_array()
+        .map(|a| a.iter().filter_map(|t| t["plain_text"].as_str()).collect::<String>())
+        .unwrap_or_default()
+}
+
+/// 토큰이 맞는지 확인한다.
+pub async fn check_token(st: &AppState, token: &str) -> Res<()> {
+    api(st, token, Method::GET, "/users/me", None).await.map(|_| ())
+}
+
+fn source_from(v: &Value) -> Option<NotionSource> {
+    let id = v["id"].as_str()?.to_string();
+    let props = v["properties"].as_object()?;
+    let mut title_prop = String::new();
+    let mut date_props = vec![];
+    for (k, p) in props {
+        match p["type"].as_str() {
+            Some("title") => title_prop = k.clone(),
+            Some("date") => date_props.push(k.clone()),
+            _ => {}
+        }
+    }
+    date_props.sort();
+    // 이름이 맞는 '텍스트' 속성이 있으면 장소·메모로 쓴다. 앞에 적은 이름이 우선.
+    let text_prop = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|n| props.iter().find(|(k, p)| p["type"] == "rich_text" && k.trim().eq_ignore_ascii_case(n)).map(|(k, _)| k.clone()))
+            .unwrap_or_default()
+    };
+    let loc_prop = text_prop(&["장소", "위치", "Location", "Place"]);
+    let memo_prop = text_prop(&["메모", "설명", "Memo", "Notes", "Note", "Description"]);
+    let (done_prop, status_prop, done_names, todo_name) = done_from(props);
+    let mut name = plain(&v["title"]);
+    if name.is_empty() {
+        name = "(제목 없는 데이터베이스)".into();
+    }
+    Some(NotionSource { id, name, enabled: false, title_prop, date_prop: String::new(), date_props, loc_prop, memo_prop, done_prop, status_prop, done_names, todo_name, schema: SCHEMA })
+}
+
+/// 완료 표시에 쓸 속성을 고른다.
+/// 체크박스(이름이 맞는 것, 없으면 상태 속성이 없을 때 하나뿐인 것)와 상태 속성을 각각 찾는다.
+/// 돌려주는 값: (체크박스, 상태, 완료 이름들, 할 일 이름)
+fn done_from(props: &serde_json::Map<String, Value>) -> (String, String, Vec<String>, String) {
+    let of = |kind: &str| props.iter().filter(|(_, p)| p["type"] == kind).collect::<Vec<_>>();
+    let checks = of("checkbox");
+    let mut check = ["완료", "완료 여부", "완료여부", "Done", "Complete", "Completed", "체크"]
+        .iter()
+        .find_map(|n| checks.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case(n)))
+        .map(|(k, _)| (*k).clone())
+        .unwrap_or_default();
+    let states = of("status");
+    let state = states
+        .iter()
+        .find(|(k, _)| ["상태", "Status"].iter().any(|n| k.trim().eq_ignore_ascii_case(n)))
+        .or(if states.len() == 1 { states.first() } else { None });
+    let (mut status, mut done, mut todo) = (String::new(), vec![], String::new());
+    if let Some((k, p)) = state {
+        // 묶음 이름은 "To-do" / "to_do"처럼 표기가 달라도 같은 것으로 본다.
+        let plain_name = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+        let group = |name: &str| -> Vec<String> {
+            let ids = p["status"]["groups"]
+                .as_array()
+                .and_then(|g| g.iter().find(|g| plain_name(g["name"].as_str().unwrap_or_default()) == name))
+                .map(|g| g["option_ids"].clone())
+                .unwrap_or_default();
+            p["status"]["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|o| ids.as_array().map(|a| a.contains(&o["id"])).unwrap_or(false))
+                .filter_map(|o| o["name"].as_str().map(String::from))
+                .collect()
+        };
+        let complete = group("complete");
+        if let (false, Some(first_todo)) = (complete.is_empty(), group("todo").into_iter().next()) {
+            (status, done, todo) = ((*k).clone(), complete, first_todo);
+        }
+    }
+    if check.is_empty() && status.is_empty() && checks.len() == 1 {
+        check = checks[0].0.clone();
+    }
+    (check, status, done, todo)
+}
+
+/// 체크박스가 켜졌거나 상태가 완료면 끝난 일이다.
+fn done_of(page: &Value, src: &NotionSource) -> Value {
+    if src.done_prop.is_empty() && src.status_prop.is_empty() {
+        return Value::Null;
+    }
+    let props = &page["properties"];
+    let checked = !src.done_prop.is_empty() && props[&src.done_prop]["checkbox"].as_bool() == Some(true);
+    let finished = !src.status_prop.is_empty()
+        && props[&src.status_prop]["status"]["name"].as_str().map(|n| src.done_names.iter().any(|d| d == n)).unwrap_or(false);
+    json!(checked || finished)
+}
+
+/// 통합에 공유된 데이터 소스 목록을 새로 읽고, 예전에 고른 설정을 이어 붙인다.
+pub async fn reload_sources(st: &AppState, token: &str) -> Res<Vec<NotionSource>> {
+    let mut found = vec![];
+    let mut cursor: Option<String> = None;
+    for _ in 0..10 {
+        let mut body = json!({"filter": {"property": "object", "value": "data_source"}, "page_size": 100});
+        if let Some(c) = &cursor {
+            body["start_cursor"] = json!(c);
+        }
+        let j = api(st, token, Method::POST, "/search", Some(body)).await?;
+        for r in j["results"].as_array().cloned().unwrap_or_default() {
+            let full = if r["properties"].is_object() {
+                r
+            } else {
+                let id = r["id"].as_str().unwrap_or_default();
+                match api(st, token, Method::GET, &format!("/data_sources/{id}"), None).await {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                }
+            };
+            if let Some(s) = source_from(&full) {
+                found.push(s);
+            }
+        }
+        if j["has_more"].as_bool() != Some(true) {
+            break;
+        }
+        cursor = j["next_cursor"].as_str().map(String::from);
+    }
+    let old = st.cfg().notion_sources;
+    for s in found.iter_mut() {
+        if let Some(o) = old.iter().find(|o| o.id == s.id) {
+            s.enabled = o.enabled;
+            if s.date_props.contains(&o.date_prop) {
+                s.date_prop = o.date_prop.clone();
+            }
+        } else {
+            // 처음 보는 데이터베이스는 날짜 속성이 있으면 켠다.
+            s.enabled = !s.date_props.is_empty();
+        }
+        if s.date_prop.is_empty() {
+            s.date_prop = s.date_props.first().cloned().unwrap_or_default();
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
+}
+
+fn to_event(page: &Value, src: &NotionSource) -> Option<Value> {
+    let d = &page["properties"][&src.date_prop]["date"];
+    let start = d["start"].as_str()?;
+    let end = d["end"].as_str();
+    let has_time = start.len() > 10;
+    let period = if has_time {
+        let e = match end {
+            Some(e) if e.len() > 10 => e,
+            _ => start,
+        };
+        json!({"type": "DATE_TIME", "start": {"dateTime": start}, "end": {"dateTime": e}})
+    } else {
+        // Notion의 날짜 범위 끝은 그날을 포함하지만, 화면은 '끝 다음 날'을 기대한다.
+        let e = end.unwrap_or(start);
+        json!({"type": "DATE", "start": {"date": &start[..10]}, "end": {"date": add_days_ymd(e, 1)}})
+    };
+    let summary = plain(&page["properties"][&src.title_prop]["title"]);
+    let text = |name: &str| if name.is_empty() { Value::Null } else { json!(plain(&page["properties"][name]["rich_text"])) };
+    Some(json!({
+        "eventId": page["id"],
+        "summary": summary,
+        "period": period,
+        "isRecurring": false,
+        "isMeeting": false,
+        "webUrl": page["url"],
+        "location": text(&src.loc_prop),
+        "description": text(&src.memo_prop),
+        "done": done_of(page, src),
+    }))
+}
+
+/// 켠 데이터 소스들에서 기간 안의 일정을 읽어 화면이 쓰는 계정 모양으로 돌려준다.
+/// 데이터 소스 하나가 실패하면 그 이름을 경고에 담고 나머지는 계속 보여 준다.
+pub async fn list(st: &AppState, token: &str, time_min: &str, time_max: &str) -> Res<(Value, Vec<String>)> {
+    let from = add_days_ymd(time_min, -62); // 여러 날에 걸친 일정을 놓치지 않게 넉넉히
+    let to = time_max.get(0..10).unwrap_or(time_max).to_string();
+    let mut cals = vec![];
+    let mut warns = vec![];
+    let sources: Vec<NotionSource> = st.cfg().notion_sources.into_iter().filter(|s| s.enabled && !s.date_prop.is_empty()).collect();
+    for src in &sources {
+        let mut events = vec![];
+        let mut cursor: Option<String> = None;
+        let mut failed = None;
+        for _ in 0..10 {
+            let mut body = json!({
+                "filter": {"and": [
+                    {"property": src.date_prop, "date": {"on_or_after": from}},
+                    {"property": src.date_prop, "date": {"on_or_before": to}}
+                ]},
+                "page_size": 100
+            });
+            if let Some(c) = &cursor {
+                body["start_cursor"] = json!(c);
+            }
+            match api(st, token, Method::POST, &format!("/data_sources/{}/query", src.id), Some(body)).await {
+                Ok(j) => {
+                    for p in j["results"].as_array().cloned().unwrap_or_default() {
+                        if p["in_trash"].as_bool() == Some(true) || p["archived"].as_bool() == Some(true) {
+                            continue;
+                        }
+                        if let Some(e) = to_event(&p, src) {
+                            events.push(e);
+                        }
+                    }
+                    if j["has_more"].as_bool() != Some(true) {
+                        break;
+                    }
+                    cursor = j["next_cursor"].as_str().map(String::from);
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = failed {
+            if e.code == "notion_auth" || e.code == "offline" {
+                return Err(e);
+            }
+            warns.push(format!("Notion '{}'을(를) 불러오지 못했어요.", src.name));
+            continue;
+        }
+        cals.push(json!({
+            "calendarId": src.id, "name": src.name, "isReadOnly": false, "events": events,
+            "hasLocation": !src.loc_prop.is_empty(), "hasDone": !src.done_prop.is_empty() || !src.status_prop.is_empty(), "hasDescription": !src.memo_prop.is_empty()
+        }));
+    }
+    Ok((
+        json!({"accountId": ACCOUNT, "providerName": "notion", "email": "", "capabilities": {"writeEvents": true}, "calendars": cals}),
+        warns,
+    ))
+}
+
+fn source(st: &AppState, calendar_id: &str) -> Res<NotionSource> {
+    st.cfg()
+        .notion_sources
+        .into_iter()
+        .find(|s| s.id == calendar_id)
+        .ok_or_else(|| AppErr::new("tool_error", "이 Notion 데이터베이스를 찾지 못했어요. 연결 설정을 확인해 주세요."))
+}
+
+fn date_value(period: &Value, tz: &str) -> Value {
+    if period["type"] == "DATE" {
+        let s = period["start"]["date"].as_str().unwrap_or_default();
+        let e_excl = period["end"]["date"].as_str().unwrap_or(s);
+        let e = add_days_ymd(e_excl, -1);
+        if e.as_str() > s {
+            json!({"start": s, "end": e})
+        } else {
+            json!({"start": s, "end": null})
+        }
+    } else {
+        let s = period["start"]["dateTime"].as_str().unwrap_or_default();
+        let e = period["end"]["dateTime"].as_str().unwrap_or(s);
+        let tz = period["start"]["timeZone"].as_str().unwrap_or(tz);
+        // 시간대 표시가 없는 시각이면 time_zone을 같이 보낸다.
+        let has_offset = s.len() > 19 && (s.ends_with('Z') || s[19..].contains('+') || s[19..].contains('-'));
+        let mut v = json!({"start": s, "end": if e != s { json!(e) } else { Value::Null }});
+        if !has_offset {
+            v["time_zone"] = json!(tz);
+        }
+        v
+    }
+}
+
+/// Notion 텍스트 조각 하나는 2000자까지라서 나눠 담는다. 빈 문자열이면 내용을 지운다.
+fn rich_text(s: &str) -> Value {
+    let chars: Vec<char> = s.chars().collect();
+    Value::Array(chars.chunks(2000).map(|c| json!({"text": {"content": c.iter().collect::<String>()}})).collect())
+}
+
+/// `ev`는 화면이 보낸 일정(또는 바뀐 항목만 담긴 update)이다.
+fn props(src: &NotionSource, ev: &Value, tz: &str) -> Value {
+    let summary = ev["summary"].as_str();
+    let period = ev.get("period").filter(|p| p.is_object());
+    let mut p = json!({});
+    for (key, prop) in [("location", &src.loc_prop), ("description", &src.memo_prop)] {
+        if let (Some(text), false) = (ev[key].as_str(), prop.is_empty()) {
+            p[prop] = json!({"rich_text": rich_text(text)});
+        }
+    }
+    if let Some(done) = ev["done"].as_bool() {
+        if !src.done_prop.is_empty() {
+            p[&src.done_prop] = json!({"checkbox": done});
+        }
+        if !src.status_prop.is_empty() {
+            let name = if done { src.done_names.first().cloned().unwrap_or_default() } else { src.todo_name.clone() };
+            p[&src.status_prop] = json!({"status": {"name": name}});
+        }
+    }
+    if let Some(s) = summary {
+        p[&src.title_prop] = json!({"title": [{"text": {"content": s}}]});
+    }
+    if let Some(pr) = period {
+        p[&src.date_prop] = json!({"date": date_value(pr, tz)});
+    }
+    p
+}
+
+pub async fn create(st: &AppState, token: &str, ev: &Value, tz: &str) -> Res<()> {
+    let src = source(st, ev["calendar"]["calendarId"].as_str().unwrap_or_default())?;
+    let body = json!({
+        "parent": {"type": "data_source_id", "data_source_id": src.id},
+        "properties": props(&src, ev, tz)
+    });
+    api(st, token, Method::POST, "/pages", Some(body)).await.map(|_| ())
+}
+
+pub async fn update(st: &AppState, token: &str, u: &Value, tz: &str) -> Res<()> {
+    let src = source(st, u["event"]["calendar"]["calendarId"].as_str().unwrap_or_default())?;
+    let id = u["event"]["eventId"].as_str().unwrap_or_default();
+    let body = json!({"properties": props(&src, &u["update"], tz)});
+    api(st, token, Method::PATCH, &format!("/pages/{id}"), Some(body)).await.map(|_| ())
+}
+
+pub async fn delete(st: &AppState, token: &str, ev: &Value) -> Res<()> {
+    let id = ev["eventId"].as_str().unwrap_or_default();
+    api(st, token, Method::PATCH, &format!("/pages/{id}"), Some(json!({"in_trash": true}))).await.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn location_and_memo_go_to_text_properties() {
+        let src = source_from(&json!({"id": "x", "title": [], "properties": {
+            "이름": {"type": "title"}, "날짜": {"type": "date"},
+            "장소": {"type": "rich_text"}, "Notes": {"type": "rich_text"}
+        }}))
+        .unwrap();
+        let p = props(&src, &json!({"location": "카페", "description": ""}), "Asia/Seoul");
+        assert_eq!(p["장소"]["rich_text"][0]["text"]["content"], "카페");
+        assert_eq!(p["Notes"]["rich_text"], json!([]));
+        assert_eq!(rich_text(&"가".repeat(4500)).as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn done_uses_checkbox_or_status() {
+        let base = |extra: Value| {
+            let mut p = json!({"이름": {"type": "title"}, "날짜": {"type": "date"}});
+            for (k, v) in extra.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            source_from(&json!({"id": "x", "title": [], "properties": p})).unwrap()
+        };
+        let c = base(json!({"완료": {"type": "checkbox"}, "중요": {"type": "checkbox"}}));
+        assert_eq!(props(&c, &json!({"done": true}), "Asia/Seoul")["완료"], json!({"checkbox": true}));
+        assert_eq!(done_of(&json!({"properties": {"완료": {"checkbox": true}}}), &c), json!(true));
+        let s = base(json!({"상태": {"type": "status", "status": {
+            "options": [{"id": "a", "name": "시작 전"}, {"id": "b", "name": "끝"}],
+            "groups": [{"name": "to_do", "option_ids": ["a"]}, {"name": "Complete", "option_ids": ["b"]}]
+        }}}));
+        assert_eq!(props(&s, &json!({"done": true}), "Asia/Seoul")["상태"]["status"]["name"], "끝");
+        assert_eq!(props(&s, &json!({"done": false}), "Asia/Seoul")["상태"]["status"]["name"], "시작 전");
+        assert_eq!(done_of(&json!({"properties": {"상태": {"status": {"name": "끝"}}}}), &s), json!(true));
+        let none = base(json!({"A": {"type": "checkbox"}, "B": {"type": "checkbox"}}));
+        assert!(none.done_prop.is_empty());
+        // 체크박스와 상태가 둘 다 있으면: 어느 쪽이든 완료면 완료, 바꿀 때는 둘 다
+        let both = base(json!({"완료": {"type": "checkbox"}, "상태": {"type": "status", "status": {
+            "options": [{"id": "a", "name": "예정"}, {"id": "b", "name": "완료"}],
+            "groups": [{"name": "To-do", "option_ids": ["a"]}, {"name": "Complete", "option_ids": ["b"]}]
+        }}}));
+        let page = json!({"properties": {"완료": {"checkbox": false}, "상태": {"status": {"name": "완료"}}}});
+        assert_eq!(done_of(&page, &both), json!(true));
+        let off = props(&both, &json!({"done": false}), "Asia/Seoul");
+        assert_eq!(off["완료"], json!({"checkbox": false}));
+        assert_eq!(off["상태"]["status"]["name"], "예정");
+    }
+}
