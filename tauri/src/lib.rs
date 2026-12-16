@@ -203,6 +203,17 @@ fn notion_set_source(app: AppHandle, state: State<'_, AppState>, id: String, ena
     Ok(cfg_view(&app, &state))
 }
 
+/// 사용자가 고른 데이터베이스에 색 저장용 속성을 만들고 속성 정보를 다시 읽는다.
+#[tauri::command]
+async fn notion_add_color(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<Value> {
+    let st = state.inner();
+    let token = notion_token(st)?;
+    notion::add_color_prop(st, &token, &id).await?;
+    let sources = notion::reload_sources(st, &token).await?;
+    st.update_cfg(|c| c.notion_sources = sources)?;
+    Ok(cfg_view(&app, st))
+}
+
 #[tauri::command]
 fn notion_disconnect(app: AppHandle, state: State<'_, AppState>) -> Res<Value> {
     state.set_secret("notion_token", None)?;
@@ -476,6 +487,7 @@ pub fn run() {
             notion_login,
             notion_reload,
             notion_set_source,
+            notion_add_color,
             notion_disconnect,
             google_set_client,
             google_connect,

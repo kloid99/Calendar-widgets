@@ -312,8 +312,9 @@ header{user-select:none}
 .sh input[type=password]{font-family:monospace}
 .cstat{font-size:13px;margin:0 0 10px;color:var(--mute)}
 .cstat.on{color:light-dark(#0f7b6c,#4dc3a5)}
-.src{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;min-height:40px}
+.src{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:8px;align-items:center;min-height:40px}
 .src select{height:32px!important;font-size:13px!important;max-width:150px}
+.src .csync{font-size:12px;white-space:nowrap}.src small.csync{color:var(--mute)}.src button.csync{height:28px;padding:0 8px}
 .sh .src label.ck{min-height:0}
 .help{font-size:12.5px;color:var(--mute);margin:0 0 10px;line-height:1.55}
 .help a{color:var(--pri);cursor:pointer}
@@ -476,7 +477,7 @@ header{user-select:none}
     <div class="g2"><label>종료 날짜<input type="date" id="fEd"></label><label id="lEt">종료 시간<input type="hidden" id="fEt"><span class="tp" data-for="fEt"></span></label></div>
     <label id="lCal">캘린더<select id="fCal"></select></label>
     <p class="info" id="fCalRo"></p>
-    <div class="colrow" id="lColor"><span>색</span><span class="sw" id="fSw"></span><input type="color" id="fColor" class="cp" aria-label="직접 색 고르기" title="직접 고르기"><button type="button" class="btn sm" id="fColorReset" hidden>캘린더 색으로</button><small class="chint">색은 이 PC에만 저장돼요. 다른 기기에서는 캘린더 색으로 보여요.</small></div>
+    <div class="colrow" id="lColor"><span>색</span><span class="sw" id="fSw"></span><input type="color" id="fColor" class="cp" aria-label="직접 색 고르기" title="직접 고르기"><button type="button" class="btn sm" id="fColorReset" hidden>캘린더 색으로</button><small class="chint" id="fColorHint"></small></div>
     <label id="lLoc">장소<input id="fLoc"></label>
     <label id="lDesc">메모<textarea id="fDesc" rows="3"></textarea></label>
     <p class="info" id="fInfo"></p>
