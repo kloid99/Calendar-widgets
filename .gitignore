@@ -7,3 +7,23 @@ scripts/app-icon.png
 *.log
 .env
 .env.*
+
+# 설치 파일·서명·업데이트 정보 (빌드 결과물)
+*.exe
+*.msi
+*.nsis.zip
+*.sig
+latest.json
+
+# 인증서·개인키
+*.pem
+*.p12
+*.pfx
+secrets.bin
+
+# 로컬 설정
+.vercel/
+.claude/settings.local.json
+*.local
+.idea/
+.vscode/

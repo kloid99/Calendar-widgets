@@ -7,23 +7,48 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 기본은 읽기 권한만. 릴리스(태그) 작업에만 쓰기 권한을 준다.
 permissions:
-  contents: write
+  contents: read
 
+# 외부 액션은 태그가 바뀌어도 같은 코드가 돌도록 커밋 SHA로 고정한다. (주석은 원래 버전)
 jobs:
-  windows:
+  # 푸시·PR로 들어온 커밋에 토큰·키 같은 비밀값이 있는지 검사한다. 걸리면 아래 build 도 돌지 않는다.
+  # (태그 푸시 때는 건너뛴다. 태그는 main 에 합쳐진 커밋에 붙이므로 그때 검사된다.)
+  secret-scan:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false
+
+  build:
+    needs: secret-scan
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: tauri
 
@@ -33,36 +58,98 @@ jobs:
         run: cargo test --lib --manifest-path tauri/Cargo.toml
 
       - name: Build installer
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: npm run build
 
-      - uses: actions/upload-artifact@v4
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: CalendarWidget-windows
           path: tauri/target/release/bundle/nsis/*.exe
 
-      # 태그(v1.2.3)를 푸시하면: 서명해서 빌드하고, 설치 파일과 업데이트 정보(latest.json)를 릴리스에 올린다.
-      # 저장소 Settings > Secrets and variables > Actions 에 TAURI_SIGNING_PRIVATE_KEY 가 있어야 한다.
-      - name: Build signed installer
-        if: startsWith(github.ref, 'refs/tags/v')
+  # 태그(v1.2.3)를 푸시하면 두 작업으로 나눠 릴리스한다.
+  #  1) release-build: 서명 키 없이 빌드만 한다(의존성의 빌드 스크립트가 도는 곳). 쓰기 권한 없음.
+  #  2) release-publish: 새 러너에서 설치 파일을 받아 서명하고, latest.json 과 함께 릴리스에 올린다.
+  # 서명 키는 저장소 Settings > Environments > release 의 시크릿으로 두고, 승인자(Required reviewers)를 지정한다.
+  # 그러면 태그를 푸시해도 승인 전에는 서명 키를 쓰는 작업이 시작되지 않는다.
+  release-build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - run: npm ci
+
+      - name: Unit tests
+        run: cargo test --lib --manifest-path tauri/Cargo.toml
+
+      - name: Build installer
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # 로그인 기능에 필요한 값. 비어 있으면 해당 로그인은 '고급 설정'으로만 쓸 수 있다.
           NCW_GOOGLE_CLIENT_ID: ${{ secrets.NCW_GOOGLE_CLIENT_ID }}
           NCW_GOOGLE_CLIENT_SECRET: ${{ secrets.NCW_GOOGLE_CLIENT_SECRET }}
           NCW_NOTION_CLIENT_ID: ${{ secrets.NCW_NOTION_CLIENT_ID }}
           NCW_AUTH_BASE: ${{ vars.NCW_AUTH_BASE }}
-        run: npx tauri build --config tauri/tauri.updater.conf.json
+        run: npx tauri build
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-installer
+          path: tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release-publish:
+    needs: release-build
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # 서명 도구(@tauri-apps/cli)만 쓰므로 설치 스크립트는 돌리지 않는다.
+      - run: npm ci --ignore-scripts
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-installer
+          path: tauri/target/release/bundle/nsis
+
+      # tauri build 가 하던 서명(버전을 서명에 포함)과 같은 결과를 만든다.
+      - name: Sign installer
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ver = (Get-Content tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $exe = Get-ChildItem tauri/target/release/bundle/nsis -Filter "*_${ver}_x64-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "설치 파일(*_${ver}_x64-setup.exe)이 없어요." }
+          npx tauri signer sign --app-version $ver $exe.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Make latest.json
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: node scripts/make-latest-json.js ${{ github.ref_name }}
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/make-latest-json.js "$env:TAG"
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             tauri/target/release/bundle/nsis/*-setup.exe
