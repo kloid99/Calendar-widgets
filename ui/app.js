@@ -74,24 +74,60 @@ function norm(ev,cal){
   const p=ev.period||{};const all=p.type==='DATE';let s,e;
   if(all){s=parseYmd(p.start&&p.start.date);e=p.end&&p.end.date?parseYmd(p.end.date):addDays(s,1);if(e<=s)e=addDays(s,1)}
   else{s=new Date(p.start&&p.start.dateTime);e=new Date((p.end&&p.end.dateTime)||(p.start&&p.start.dateTime));if(e<s)e=s}
-  return {id:ev.eventId,cal,summary:ev.summary||'(제목 없음)',s,e,all,rec:!!ev.isRecurring,done:typeof ev.done==='boolean'?ev.done:null,meet:!!ev.isMeeting,url:typeof ev.webUrl==='string'&&ev.webUrl.startsWith('https://')?ev.webUrl:'',loc:typeof ev.location==='string'?ev.location:null,desc:typeof ev.description==='string'?ev.description:null};
+  return {id:ev.eventId,cal,summary:ev.summary||'(제목 없음)',s,e,all,rec:!!ev.isRecurring,done:typeof ev.done==='boolean'?ev.done:null,meet:!!ev.isMeeting,url:typeof ev.webUrl==='string'&&ev.webUrl.startsWith('https://')?ev.webUrl:'',loc:typeof ev.location==='string'?ev.location:null,desc:typeof ev.description==='string'?ev.description:null,sc:HEX.test(ev.color||'')?ev.color.toLowerCase():null,master:typeof ev.recurringEventId==='string'?ev.recurringEventId:null};
 }
 // 캘린더 색: 직접 고른 색 > 'google'(Google에서 쓰는 색) > 자동 배정
 let colors=store.get('colors',{});
-// 일정마다 따로 고른 색 (이 PC의 앱 안에만 저장). 반복 일정의 각 날짜는 원본 일정 id로도 찾는다.
-let evColors=store.get('evColors',{});
-const evKey=e=>e.cal.key+'/'+e.id;
-const baseKey=e=>e.cal.key+'/'+String(e.id).replace(/_\d{8}(T\d{6}Z)?$/,'');
-const ecol=e=>evColors[evKey(e)]||evColors[baseKey(e)]||e.cal.color;
-function setEvColor(key,hex){if(hex)evColors[key]=hex;else delete evColors[key];store.set('evColors',evColors)}
-// 일정 하나의 색을 저장 (null=캘린더 색으로). 반복 일정은 원본 id 기준으로 모든 날짜에 적용한다.
-function commitColor(e,hex){const k=evKey(e),b=baseKey(e);
-  if(e.rec){if(k!==b)delete evColors[k];setEvColor(b,hex)}
-  else{if(b!==k)delete evColors[b];setEvColor(k,hex)}
-  render()}
+// 일정마다 고른 색.
+// 색을 저장할 수 있는 캘린더(내 Google 캘린더, '위젯 색' 속성이 있는 Notion DB)는 일정 자체에 저장해서 다른 기기에서도 같은 색이 보인다(e.sc).
+// 그 밖의 캘린더(읽기 전용 등)는 예전처럼 이 PC에만 저장한다(evColors). 예전에 이 PC에 저장한 색은 처음 불러올 때 서버로 옮긴다.
+// 서버에 아직 못 올린 색은 colorQ에 두고 화면에 먼저 보여 준 뒤, 다음 새로고침 때 다시 올린다.
 const HEX=/^#[0-9a-f]{6}$/i;
+let evColors=store.get('evColors',{});
+let colorQ=store.get('colorQ',{}); // key -> {a:accountId,c:calendarId,id:eventId,hex:'#rrggbb'|null}
+const evKey=e=>e.cal.key+'/'+e.id;
+const baseId=e=>e.master||String(e.id).replace(/_\d{8}(T\d{6}Z)?$/,'');
+const baseKey=e=>e.cal.key+'/'+baseId(e);
+const ckey=e=>e.rec?baseKey(e):evKey(e); // 반복 일정은 원본 일정 하나에 저장
+const localCol=e=>evColors[evKey(e)]||evColors[baseKey(e)]||null;
+const queued=e=>colorQ[evKey(e)]||colorQ[baseKey(e)];
+// 지금 보여 줄 '직접 고른 색'(없으면 null)
+function ownCol(e){const q=queued(e);if(q)return q.hex;if(e.cal.sync&&e.sc)return e.sc;return localCol(e)}
+const ecol=e=>ownCol(e)||e.cal.color;
+function saveColors(){store.set('evColors',evColors);store.set('colorQ',colorQ)}
+// 일정 하나의 색을 저장 (null=캘린더 색으로). 반복 일정은 원본 id 기준으로 모든 날짜에 적용한다.
+function queueColor(e,hex){const k=ckey(e);
+  delete evColors[evKey(e)];delete evColors[baseKey(e)];delete colorQ[evKey(e)];delete colorQ[baseKey(e)];
+  colorQ[k]={a:e.cal.accountId,c:e.cal.calendarId,id:e.rec?baseId(e):e.id,hex:hex||null}}
+function commitColor(e,hex){
+  if(e.cal.sync){queueColor(e,hex);saveColors();render();flushColors();return}
+  const k=evKey(e),b=baseKey(e);
+  if(e.rec){if(k!==b)delete evColors[k];if(hex)evColors[b]=hex;else delete evColors[b]}
+  else{if(b!==k)delete evColors[b];if(hex)evColors[k]=hex;else delete evColors[k]}
+  saveColors();render()}
+const KEEP_TRYING=new Set(['offline','rate_limited','google_auth','notion_auth','none']);
+let flushing=false;
+// 못 올린 색을 Google·Notion에 올린다. 인터넷·로그인 문제면 남겨 두고 다음에 다시, 그 밖의 거절이면 이 PC에만 저장한다.
+async function flushColors(){
+  if(flushing||!TAURI)return;flushing=true;let changed=false;
+  try{for(const k of Object.keys(colorQ)){const q=colorQ[k];if(!q)continue;
+    const cal=st.cals.find(c=>c.accountId===q.a&&c.calendarId===q.c);
+    if(cal&&!cal.sync){if(q.hex)evColors[k]=q.hex;delete colorQ[k];changed=true;continue}
+    if(!cal)continue; // 지금 목록에 없는 캘린더는 다음에
+    try{await invoke('cal_update',{input:{timeZone:TZ,updates:[{updateType:'UPDATE',event:{calendar:{accountId:q.a,calendarId:q.c},eventId:q.id},update:{color:q.hex}}]}});
+      if(colorQ[k]===q){delete colorQ[k];for(const e of st.events)if(ckey(e)===k||evKey(e)===k)e.sc=q.hex}changed=true}
+    catch(err){const code=err&&err.code;if(KEEP_TRYING.has(code))break;
+      if(colorQ[k]===q){if(q.hex)evColors[k]=q.hex;delete colorQ[k];changed=true}}
+  }}finally{flushing=false;if(changed){saveColors();render()}}
+}
+// 새로 불러온 일정에 맞춰 색을 정리한다: 서버에 색이 있으면 그것을 따르고, 없으면 이 PC에 있던 예전 색을 서버로 옮긴다.
+function migrateColors(){let changed=false;
+  for(const e of st.events){if(!e.cal.sync||queued(e))continue;const l=localCol(e);if(!l)continue;
+    if(!e.sc)queueColor(e,l);else{delete evColors[evKey(e)];delete evColors[baseKey(e)]}changed=true}
+  if(changed)saveColors();
+  if(Object.keys(colorQ).length)flushColors()}
 const pickColor=(key,g,def)=>{const v=colors[key];return HEX.test(v||'')?v:(v==='google'&&HEX.test(g||'')?g:def)};
-const calOf=(a,c,color)=>({key:a.accountId+'|'+c.calendarId,gColor:HEX.test(c.color||'')?c.color:'',defColor:color,accountId:a.accountId,calendarId:c.calendarId,name:c.name||c.calendarId,provider:a.providerName||'',email:a.email||'',ro:!!c.isReadOnly||(a.capabilities&&a.capabilities.writeEvents===false),noLoc:c.hasLocation===false,noDesc:c.hasDescription===false,hasDone:!!c.hasDone,color:pickColor(a.accountId+'|'+c.calendarId,c.color,color)});
+const calOf=(a,c,color)=>({key:a.accountId+'|'+c.calendarId,gColor:HEX.test(c.color||'')?c.color:'',defColor:color,accountId:a.accountId,calendarId:c.calendarId,name:c.name||c.calendarId,provider:a.providerName||'',email:a.email||'',ro:!!c.isReadOnly||(a.capabilities&&a.capabilities.writeEvents===false),noLoc:c.hasLocation===false,noDesc:c.hasDescription===false,hasDone:!!c.hasDone,sync:!(!!c.isReadOnly||(a.capabilities&&a.capabilities.writeEvents===false))&&(a.providerName==='google'||(a.providerName==='notion'&&c.hasColor===true)),color:pickColor(a.accountId+'|'+c.calendarId,c.color,color)});
 function ingest(r){
   let p=r&&r.payload;if(typeof p==='string'){try{p=JSON.parse(p)}catch(e){}}
   if(!p||!Array.isArray(p.accounts)){st.loading=false;st.err={code:'shape',message:'캘린더 응답을 읽지 못했어요.'};render();return}
@@ -103,6 +139,7 @@ function ingest(r){
   // 방금 바꾼 완료·날짜는, 새 응답이 오기 전의 저장본이 되돌려 놓지 않게 덮어쓴다.
   if(r.cache){for(const e of evs){const p=pending.get(e.cal.key+'/'+e.id);if(p)Object.assign(e,p)}}else pending.clear();
   st.cals=cals;st.events=evs;{const t=(r.cache&&r.cache.storedAt)||Date.now();if(!st.at||syncReq||(t>st.at&&t-st.at>=290000)){st.at=t;if(!r.cache)syncReq=false}}st.err=null;st.warn=typeof p.warn==='string'&&p.warn?p.warn:null;if(!r.cache)st.loading=false;render();
+  if(!r.cache)migrateColors();
 }
 function onErr(err){
   const code=(err&&err.code)||'upstream_error';st.loading=false;
@@ -409,9 +446,10 @@ function openSheet(ev){
   F('fLoc').value=ev&&ev.loc||'';
   F('fDesc').value=ev&&ev.desc||'';
   let info='';
-  if(ev&&ev.cal.ro)info='읽기 전용 캘린더라 일정은 바꿀 수 없어요. 색은 고르는 즉시 이 PC에 저장돼요.';
+  if(ev&&ev.cal.ro)info='읽기 전용 캘린더라 일정은 바꿀 수 없어요. 색은 고르는 즉시 이 PC에만 저장돼요(다른 기기에는 안 보여요).';
   else if(ev&&ev.rec)info='반복 일정은 실수로 전체가 바뀌지 않도록 '+(ev.cal.provider==='google'?'Google 캘린더':'Notion')+'에서 열어 수정해 주세요. 색은 여기서 고르면 모든 날짜에 바로 적용돼요.';
   else if(ev&&ev.meet)info='참석자가 있는 일정이라 바꾸면 참석자에게 알림이 갈 수 있어요.';
+  else if(ev&&!ev.cal.sync&&srcOf(ev.cal)==='notion')info='이 데이터베이스는 일정 색이 이 PC에만 저장돼요. 연결 설정에서 “색 동기화 켜기”를 누르면 다른 기기에서도 같은 색이 보여요.';
   F('fInfo').textContent=info;F('fInfo').hidden=!info;
   for(const id of ['fSum','fAll','fSd','fSt','fEd','fEt','fLoc','fDesc'])F(id).disabled=ro;
   sheetRo=ro;
@@ -433,7 +471,8 @@ function paintColor(){
   F('fColor').value=hex;
   F('fSw').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.c.toLowerCase()===hex.toLowerCase())));
   F('fColor').classList.toggle('cust',!PAL.some(c=>c.toLowerCase()===hex.toLowerCase()));
-  F('fColorReset').hidden=!(colorState||(colorState===undefined&&cur&&(evColors[evKey(cur)]||evColors[baseKey(cur)])));
+  F('fColorReset').hidden=!(colorState||(colorState===undefined&&cur&&ownCol(cur)));
+  F('fColorHint').textContent=c&&c.sync?'색은 일정에 저장돼서 다른 기기에서도 같은 색으로 보여요.':'색은 이 PC에만 저장돼요. 다른 기기에서는 캘린더 색으로 보여요.';
 }
 let sheetRo=false,sheetPeriod='';
 // 잠긴 일정(읽기 전용·반복)은 저장 버튼이 없으므로 색을 고르는 즉시 저장한다
@@ -492,7 +531,7 @@ F('fE').addEventListener('submit',async ev=>{
   const pr=buildPeriod();if(pr.err){note(pr.err);return}
   note('');
   if(cur){
-    // 바뀐 게 색뿐이면 Google·Notion에 요청하지 않고 이 PC에만 저장한다
+    // 바뀐 게 색뿐이면 색만 저장한다 (일정 내용 저장 요청은 보내지 않음)
     const same=sum===cur.summary&&JSON.stringify(pr.p)===sheetPeriod
       &&(F('lLoc').hidden||F('fLoc').value===(cur.loc||''))&&(F('lDesc').hidden||F('fDesc').value===(cur.desc||''))
       &&(F('lDone').hidden||F('fDone').checked===cur.done);
@@ -519,8 +558,10 @@ F('fE').addEventListener('submit',async ev=>{
       else{const [freq,step]=REPEAT[rule];e.recurrence=[`RRULE:FREQ=${freq};INTERVAL=${step};COUNT=${n}`];done='반복 일정을 추가했어요.'}
     }
     const cs=colorState;
+    // 색을 저장할 수 있는 캘린더면 만들 때 색도 같이 보낸다
+    if(cs&&cal.sync)events=events.map(x=>({...x,color:cs}));
     const okN=await write(T_NEW,{timeZone:TZ,events},done,true);
-    if(okN&&cs&&Array.isArray(lastRes)){for(const id of lastRes)if(id)evColors[cal.key+'/'+id]=cs;store.set('evColors',evColors);render()}
+    if(okN&&cs&&!cal.sync&&Array.isArray(lastRes)){for(const id of lastRes)if(id)evColors[cal.key+'/'+id]=cs;saveColors();render()}
   }
 });
 F('fAll').addEventListener('change',()=>{
@@ -543,7 +584,7 @@ F('fDel').addEventListener('click',()=>{F('fConf').hidden=false;F('fYes').focus(
 F('fNo').addEventListener('click',()=>{F('fConf').hidden=true});
 F('fYes').addEventListener('click',async()=>{if(!cur||busy)return;
   const gone=cur;
-  if(await write(T_DEL,{events:[{calendar:{accountId:gone.cal.accountId,calendarId:gone.cal.calendarId},eventId:gone.id,eventSummary:gone.summary}]},'삭제했어요.',true)&&evColors[evKey(gone)]){delete evColors[evKey(gone)];store.set('evColors',evColors)}});
+  if(await write(T_DEL,{events:[{calendar:{accountId:gone.cal.accountId,calendarId:gone.cal.calendarId},eventId:gone.id,eventSummary:gone.summary}]},'삭제했어요.',true)&&(evColors[evKey(gone)]||colorQ[evKey(gone)])){delete evColors[evKey(gone)];delete colorQ[evKey(gone)];saveColors()}});
 F('ovE').addEventListener('click',e=>{if(e.target===F('ovE')&&!busy)closeSheet()});
 
 // ---------- grid & header ----------
@@ -741,7 +782,7 @@ function renderConnect(){
   F('cNl').innerHTML=!n.connected?'':n.sources.length?'<p class="info" style="margin-top:6px">달력에 보여 줄 데이터베이스</p>'+n.sources.map(s=>{
     const dis=!s.dateProps.length;
     const sel=s.dateProps.length>1?`<select data-src="${esc(s.id)}" aria-label="${esc(s.name)} 날짜 속성">${s.dateProps.map(p=>`<option${p===s.dateProp?' selected':''}>${esc(p)}</option>`).join('')}</select>`:`<small style="color:var(--mute)">${dis?'날짜 속성 없음':esc(s.dateProps[0])}</small>`;
-    return `<div class="src"><input type="checkbox" class="ck" data-src="${esc(s.id)}"${s.enabled&&!dis?' checked':''}${dis?' disabled':''} aria-label="${esc(s.name)} 표시" style="width:18px;height:18px;accent-color:var(--pri)"><span>${esc(s.name)}</span>${sel}</div>`}).join('')
+    return `<div class="src"><input type="checkbox" class="ck" data-src="${esc(s.id)}"${s.enabled&&!dis?' checked':''}${dis?' disabled':''} aria-label="${esc(s.name)} 표시" style="width:18px;height:18px;accent-color:var(--pri)"><span>${esc(s.name)}</span>${sel}${dis?'':s.colorProp?`<small class="csync" title="일정 색을 ‘${esc(s.colorProp)}’ 속성에 저장해서 다른 기기에서도 같은 색이 보여요">색 동기화 중</small>`:`<button type="button" class="btn csync" data-color="${esc(s.id)}" title="이 데이터베이스에 ‘위젯 색’ 텍스트 속성을 만들어 일정 색을 저장해요. 다른 기기에서도 같은 색이 보여요.">색 동기화 켜기</button>`}</div>`}).join('')
     :'<p class="help">통합에 공유된 데이터베이스가 없어요. Notion에서 데이터베이스 페이지 ⋯ → 연결 → 이 통합을 추가한 뒤 “다시 불러오기”를 눌러 주세요.</p>';
   F('cGs').textContent=g.connected?`연결됨 · ${g.email||''}`:'연결 안 됨';F('cGs').classList.toggle('on',g.connected);
   F('cGadv').hidden=g.connected;F('cGadv').classList.toggle('nosum',!g.builtin);if(!g.builtin)F('cGadv').open=true;F('cGx').hidden=!g.connected;F('cGb').textContent=g.connected?'다시 로그인':'Google로 로그인';
@@ -767,6 +808,7 @@ F('cNlogin').addEventListener('click',async e=>{
 F('cNc').addEventListener('click',()=>{invoke('login_cancel').catch(()=>{})});
 F('cNr').addEventListener('click',e=>cRun(e.currentTarget,'notion_reload',{},'목록을 새로 불러왔어요.'));
 F('cNx').addEventListener('click',e=>cRun(e.currentTarget,'notion_disconnect',{},'Notion 연결을 해제했어요.'));
+F('cNl').addEventListener('click',e=>{const b=e.target.closest('button[data-color]');if(b)cRun(b,'notion_add_color',{id:b.dataset.color},'색 동기화를 켰어요. 이 데이터베이스에 ‘위젯 색’ 속성이 생겼어요.')});
 F('cNl').addEventListener('change',async e=>{const t=e.target,id=t.dataset.src;if(!id)return;
   const s=appCfg.notion.sources.find(x=>x.id===id);if(!s)return;
   const patch=t.tagName==='SELECT'?{id,enabled:s.enabled,dateProp:t.value}:{id,enabled:t.checked,dateProp:s.dateProp};

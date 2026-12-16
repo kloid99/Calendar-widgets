@@ -191,6 +191,23 @@ fn enc(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
 
+/// 위젯에서 고른 일정 색을 담는 개인 속성 이름. 같은 캘린더를 보는 다른 기기에서도 읽힌다.
+const COLOR_KEY: &str = "widgetColor";
+
+/// "#rrggbb" 꼴만 색으로 받는다.
+pub fn valid_hex(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 색 바꾸기 요청: 문자열이면 그 색, null이면 지움. 키가 없으면 None(안 건드림).
+fn color_patch(v: &Value) -> Option<Value> {
+    match v.get("color") {
+        Some(Value::String(h)) if valid_hex(h) => Some(json!({"private": {COLOR_KEY: h.to_lowercase()}})),
+        Some(Value::Null) => Some(json!({"private": {COLOR_KEY: null}})),
+        _ => None,
+    }
+}
+
 fn to_event(e: &Value) -> Option<Value> {
     if e["status"] == "cancelled" {
         return None;
@@ -206,6 +223,8 @@ fn to_event(e: &Value) -> Option<Value> {
         "summary": e["summary"].as_str().unwrap_or(""),
         "period": period,
         "isRecurring": e["recurringEventId"].is_string(),
+        "recurringEventId": e["recurringEventId"],
+        "color": e["extendedProperties"]["private"][COLOR_KEY].as_str().filter(|h| valid_hex(h)).map(|h| h.to_lowercase()),
         "isMeeting": e["attendees"].as_array().map(|a| !a.is_empty()).unwrap_or(false),
         "webUrl": e["htmlLink"],
         "location": e["location"].as_str().unwrap_or(""),
@@ -295,6 +314,9 @@ pub async fn create(st: &AppState, ev: &Value, tz: &str) -> Res<String> {
     if ev["recurrence"].is_array() {
         body["recurrence"] = ev["recurrence"].clone();
     }
+    if let Some(Value::String(h)) = ev.get("color").filter(|v| v.as_str().map(valid_hex).unwrap_or(false)) {
+        body["extendedProperties"] = json!({"private": {COLOR_KEY: h.to_lowercase()}});
+    }
     api(st, Method::POST, &format!("/calendars/{}/events", enc(cid)), Some(body)).await.map(|r| r["id"].as_str().unwrap_or_default().to_string())
 }
 
@@ -316,7 +338,13 @@ pub async fn update(st: &AppState, u: &Value, tz: &str) -> Res<()> {
             body[k] = up[k].clone();
         }
     }
-    api(st, Method::PATCH, &format!("/calendars/{}/events/{}", enc(cid), enc(eid)), Some(body)).await.map(|_| ())
+    let color_only = body.as_object().map(|o| o.is_empty()).unwrap_or(false);
+    if let Some(c) = color_patch(up) {
+        body["extendedProperties"] = c;
+    }
+    // 색만 바꿀 때는 참석자에게 알림 메일이 가지 않게 한다 (개인 속성이라 참석자에게는 보이지도 않음).
+    let q: &[(&str, &str)] = if color_only { &[("sendUpdates", "none")] } else { &[] };
+    api_q(st, Method::PATCH, &format!("/calendars/{}/events/{}", enc(cid), enc(eid)), q, Some(body)).await.map(|_| ())
 }
 
 pub async fn delete(st: &AppState, ev: &Value) -> Res<()> {
@@ -328,6 +356,20 @@ pub async fn delete(st: &AppState, ev: &Value) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_is_read_and_patched() {
+        let e = to_event(&json!({"id": "a_20261216", "recurringEventId": "a", "start": {"date": "2026-12-16"}, "end": {"date": "2026-12-17"},
+            "extendedProperties": {"private": {"widgetColor": "#D44C47"}}})).unwrap();
+        assert_eq!(e["color"], "#d44c47");
+        assert_eq!(e["recurringEventId"], "a");
+        let e = to_event(&json!({"id": "b", "start": {"date": "2026-12-16"}, "extendedProperties": {"private": {"widgetColor": "red"}}})).unwrap();
+        assert!(e["color"].is_null());
+        assert_eq!(color_patch(&json!({"color": "#2383E2"})), Some(json!({"private": {"widgetColor": "#2383e2"}})));
+        assert_eq!(color_patch(&json!({"color": null})), Some(json!({"private": {"widgetColor": null}})));
+        assert_eq!(color_patch(&json!({"color": "nope"})), None);
+        assert_eq!(color_patch(&json!({"summary": "x"})), None);
+    }
 
     #[test]
     fn patch_clears_the_other_kind_of_time() {

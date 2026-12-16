@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 const BASE: &str = "https://api.notion.com/v1";
 const VERSION: &str = "2025-09-03";
 pub const ACCOUNT: &str = "notion";
-pub const SCHEMA: u8 = 2;
+pub const SCHEMA: u8 = 3;
+/// 앱이 색 저장용으로 만드는 텍스트 속성 이름.
+pub const COLOR_PROP: &str = "위젯 색";
 
 /// 로그인으로 받은 토큰은 만료될 수 있어서, 인증 오류(401)가 나면 갱신 토큰으로 한 번 갱신하고 다시 시도한다.
 async fn api(st: &AppState, token: &str, method: Method, path: &str, body: Option<Value>) -> Res<Value> {
@@ -160,12 +162,13 @@ fn source_from(v: &Value) -> Option<NotionSource> {
     };
     let loc_prop = text_prop(&["장소", "위치", "Location", "Place"]);
     let memo_prop = text_prop(&["메모", "설명", "Memo", "Notes", "Note", "Description"]);
+    let color_prop = text_prop(&[COLOR_PROP, "위젯색", "Widget Color"]); // 다른 용도의 '색' 열을 덮어쓰지 않게 앱 전용 이름만
     let (done_prop, status_prop, done_names, todo_name) = done_from(props);
     let mut name = plain(&v["title"]);
     if name.is_empty() {
         name = "(제목 없는 데이터베이스)".into();
     }
-    Some(NotionSource { id, name, enabled: false, title_prop, date_prop: String::new(), date_props, loc_prop, memo_prop, done_prop, status_prop, done_names, todo_name, schema: SCHEMA })
+    Some(NotionSource { id, name, enabled: false, title_prop, date_prop: String::new(), date_props, loc_prop, memo_prop, color_prop, done_prop, status_prop, done_names, todo_name, schema: SCHEMA })
 }
 
 /// 완료 표시에 쓸 속성을 고른다.
@@ -273,6 +276,24 @@ pub async fn reload_sources(st: &AppState, token: &str) -> Res<Vec<NotionSource>
     Ok(found)
 }
 
+fn valid_hex(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 색 속성에 적힌 "#rrggbb". 속성이 없거나 비었거나 이상한 값이면 null.
+fn color_of(page: &Value, src: &NotionSource) -> Value {
+    if src.color_prop.is_empty() {
+        return Value::Null;
+    }
+    let t = plain(&page["properties"][&src.color_prop]["rich_text"]);
+    let t = t.trim();
+    if valid_hex(t) {
+        json!(t.to_lowercase())
+    } else {
+        Value::Null
+    }
+}
+
 fn to_event(page: &Value, src: &NotionSource) -> Option<Value> {
     let d = &page["properties"][&src.date_prop]["date"];
     let start = d["start"].as_str()?;
@@ -301,6 +322,7 @@ fn to_event(page: &Value, src: &NotionSource) -> Option<Value> {
         "location": text(&src.loc_prop),
         "description": text(&src.memo_prop),
         "done": done_of(page, src),
+        "color": color_of(page, src),
     }))
 }
 
@@ -357,7 +379,8 @@ pub async fn list(st: &AppState, token: &str, time_min: &str, time_max: &str) ->
         }
         cals.push(json!({
             "calendarId": src.id, "name": src.name, "isReadOnly": false, "events": events,
-            "hasLocation": !src.loc_prop.is_empty(), "hasDone": !src.done_prop.is_empty() || !src.status_prop.is_empty(), "hasDescription": !src.memo_prop.is_empty()
+            "hasLocation": !src.loc_prop.is_empty(), "hasDone": !src.done_prop.is_empty() || !src.status_prop.is_empty(), "hasDescription": !src.memo_prop.is_empty(),
+            "hasColor": !src.color_prop.is_empty()
         }));
     }
     Ok((
@@ -414,6 +437,13 @@ fn props(src: &NotionSource, ev: &Value, tz: &str) -> Value {
             p[prop] = json!({"rich_text": rich_text(text)});
         }
     }
+    if !src.color_prop.is_empty() {
+        match ev.get("color") {
+            Some(Value::String(h)) if valid_hex(h) => p[&src.color_prop] = json!({"rich_text": rich_text(&h.to_lowercase())}),
+            Some(Value::Null) => p[&src.color_prop] = json!({"rich_text": []}),
+            _ => {}
+        }
+    }
     if let Some(done) = ev["done"].as_bool() {
         if !src.done_prop.is_empty() {
             p[&src.done_prop] = json!({"checkbox": done});
@@ -459,6 +489,24 @@ pub async fn update(st: &AppState, token: &str, u: &Value, tz: &str) -> Res<()> 
     api(st, token, Method::PATCH, &format!("/pages/{id}"), Some(body)).await.map(|_| ())
 }
 
+/// 데이터베이스에 색 저장용 텍스트 속성('위젯 색')을 만든다. 이미 있으면 아무것도 하지 않는다.
+/// 사용자가 연결 설정에서 버튼을 눌렀을 때만 부른다.
+pub async fn add_color_prop(st: &AppState, token: &str, source_id: &str) -> Res<()> {
+    let id = page_id(source_id)?;
+    let cur = api(st, token, Method::GET, &format!("/data_sources/{id}"), None).await?;
+    if source_from(&cur).map(|s| !s.color_prop.is_empty()).unwrap_or(false) {
+        return Ok(());
+    }
+    let body = json!({"properties": {COLOR_PROP: {"rich_text": {}}}});
+    api(st, token, Method::PATCH, &format!("/data_sources/{id}"), Some(body)).await.map(|_| ()).map_err(|e| {
+        if e.code == "notion_access" {
+            AppErr::new("notion_access", "Notion이 속성을 만들도록 허락하지 않았어요. 데이터베이스 편집 권한이 있는지, 연결이 '콘텐츠 수정'을 할 수 있는지 확인해 주세요.")
+        } else {
+            e
+        }
+    })
+}
+
 pub async fn delete(st: &AppState, token: &str, ev: &Value) -> Res<()> {
     let id = page_id(ev["eventId"].as_str().unwrap_or_default())?;
     api(st, token, Method::PATCH, &format!("/pages/{id}"), Some(json!({"in_trash": true}))).await.map(|_| ())
@@ -488,6 +536,24 @@ mod tests {
         assert_eq!(p["장소"]["rich_text"][0]["text"]["content"], "카페");
         assert_eq!(p["Notes"]["rich_text"], json!([]));
         assert_eq!(rich_text(&"가".repeat(4500)).as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn color_reads_and_writes_text_property() {
+        let src = source_from(&json!({"id": "x", "title": [], "properties": {
+            "이름": {"type": "title"}, "날짜": {"type": "date"}, "위젯 색": {"type": "rich_text"}
+        }}))
+        .unwrap();
+        assert_eq!(src.color_prop, "위젯 색");
+        let page = |t: &str| json!({"properties": {"위젯 색": {"rich_text": [{"plain_text": t}]}}});
+        assert_eq!(color_of(&page(" #D44C47 "), &src), json!("#d44c47"));
+        assert_eq!(color_of(&page("빨강"), &src), Value::Null);
+        assert_eq!(props(&src, &json!({"color": "#2383E2"}), "Asia/Seoul")["위젯 색"]["rich_text"][0]["text"]["content"], "#2383e2");
+        assert_eq!(props(&src, &json!({"color": null}), "Asia/Seoul")["위젯 색"]["rich_text"], json!([]));
+        assert!(props(&src, &json!({"summary": "a"}), "Asia/Seoul").get("위젯 색").is_none());
+        // 선택(select) 속성이나, 앱 전용 이름이 아닌 '색' 텍스트 열은 쓰지 않는다
+        let sel = source_from(&json!({"id": "x", "title": [], "properties": {"이름": {"type": "title"}, "위젯 색": {"type": "select"}, "색": {"type": "rich_text"}}})).unwrap();
+        assert!(sel.color_prop.is_empty());
     }
 
     #[test]

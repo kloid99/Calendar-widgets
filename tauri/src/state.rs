@@ -32,6 +32,8 @@ pub struct NotionSource {
     /// 장소·메모로 쓰는 텍스트 속성. 없으면 빈 문자열.
     pub loc_prop: String,
     pub memo_prop: String,
+    /// 일정 색을 적어 두는 텍스트 속성('위젯 색' 등). 없으면 빈 문자열이고, 그 DB의 색은 이 PC에만 저장된다.
+    pub color_prop: String,
     /// 완료 표시에 쓰는 체크박스 속성과 상태 속성. 둘 다 있으면 함께 맞춘다. 없으면 빈 문자열.
     pub done_prop: String,
     pub status_prop: String,
