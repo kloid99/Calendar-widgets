@@ -96,7 +96,7 @@ fn notion_token(st: &AppState) -> Res<String> {
     }
 }
 
-async fn create_one(st: &AppState, ev: &Value, tz: &str, notion_ev: bool) -> Res<()> {
+async fn create_one(st: &AppState, ev: &Value, tz: &str, notion_ev: bool) -> Res<String> {
     if notion_ev {
         notion::create(st, &notion_token(st)?, ev, tz).await
     } else {
@@ -105,10 +105,11 @@ async fn create_one(st: &AppState, ev: &Value, tz: &str, notion_ev: bool) -> Res
 }
 
 #[tauri::command]
-async fn cal_create(state: State<'_, AppState>, input: Value) -> Res<()> {
+async fn cal_create(state: State<'_, AppState>, input: Value) -> Res<Vec<String>> {
     let st = state.inner();
     let tz = input["timeZone"].as_str().unwrap_or("Asia/Seoul").to_string();
     let events = input["events"].as_array().cloned().unwrap_or_default();
+    let mut ids: Vec<String> = Vec::new();
     for (i, ev) in events.iter().enumerate() {
         let notion_ev = ev["calendar"]["accountId"] == notion::ACCOUNT;
         // 반복 일정은 Notion에 하나씩 만들기 때문에, 요청 제한(초당 3번)에 걸리지 않게 간격을 둔다.
@@ -120,14 +121,13 @@ async fn cal_create(state: State<'_, AppState>, input: Value) -> Res<()> {
             tokio::time::sleep(Duration::from_secs(2)).await;
             r = create_one(st, ev, &tz, notion_ev).await;
         }
-        if let Err(e) = r {
-            if i == 0 {
-                return Err(e);
-            }
-            return Err(AppErr::new("partial", format!("{}개 중 {i}개까지 만들고 멈췄어요. {}", events.len(), e.message)));
+        match r {
+            Ok(id) => ids.push(id),
+            Err(e) if i == 0 => return Err(e),
+            Err(e) => return Err(AppErr::new("partial", format!("{}개 중 {i}개까지 만들고 멈췄어요. {}", events.len(), e.message))),
         }
     }
-    Ok(())
+    Ok(ids)
 }
 
 #[tauri::command]

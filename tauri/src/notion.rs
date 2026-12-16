@@ -432,13 +432,13 @@ fn props(src: &NotionSource, ev: &Value, tz: &str) -> Value {
     p
 }
 
-pub async fn create(st: &AppState, token: &str, ev: &Value, tz: &str) -> Res<()> {
+pub async fn create(st: &AppState, token: &str, ev: &Value, tz: &str) -> Res<String> {
     let src = source(st, ev["calendar"]["calendarId"].as_str().unwrap_or_default())?;
     let body = json!({
         "parent": {"type": "data_source_id", "data_source_id": src.id},
         "properties": props(&src, ev, tz)
     });
-    api(st, token, Method::POST, "/pages", Some(body)).await.map(|_| ())
+    api(st, token, Method::POST, "/pages", Some(body)).await.map(|r| r["id"].as_str().unwrap_or_default().to_string())
 }
 
 pub async fn update(st: &AppState, token: &str, u: &Value, tz: &str) -> Res<()> {
