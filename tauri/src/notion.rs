@@ -441,21 +441,41 @@ pub async fn create(st: &AppState, token: &str, ev: &Value, tz: &str) -> Res<Str
     api(st, token, Method::POST, "/pages", Some(body)).await.map(|r| r["id"].as_str().unwrap_or_default().to_string())
 }
 
+/// 주소에 붙이기 전에 Notion 페이지 id 형식(16진수 32자, 하이픈 허용)인지 확인한다.
+/// 이상한 값(예: "../")으로 다른 Notion 주소를 부르지 못하게 한다.
+fn page_id(id: &str) -> Res<&str> {
+    let hex = id.chars().filter(|c| *c != '-').count();
+    if hex == 32 && id.len() <= 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        Ok(id)
+    } else {
+        Err(AppErr::new("bad_input", "일정 id가 올바르지 않아요."))
+    }
+}
+
 pub async fn update(st: &AppState, token: &str, u: &Value, tz: &str) -> Res<()> {
     let src = source(st, u["event"]["calendar"]["calendarId"].as_str().unwrap_or_default())?;
-    let id = u["event"]["eventId"].as_str().unwrap_or_default();
+    let id = page_id(u["event"]["eventId"].as_str().unwrap_or_default())?;
     let body = json!({"properties": props(&src, &u["update"], tz)});
     api(st, token, Method::PATCH, &format!("/pages/{id}"), Some(body)).await.map(|_| ())
 }
 
 pub async fn delete(st: &AppState, token: &str, ev: &Value) -> Res<()> {
-    let id = ev["eventId"].as_str().unwrap_or_default();
+    let id = page_id(ev["eventId"].as_str().unwrap_or_default())?;
     api(st, token, Method::PATCH, &format!("/pages/{id}"), Some(json!({"in_trash": true}))).await.map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_id_accepts_only_notion_ids() {
+        assert!(page_id("1d2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b").is_ok());
+        assert!(page_id("1d2f3a4b-5c6d-7e8f-9a0b-1c2d3e4f5a6b").is_ok());
+        assert!(page_id("").is_err());
+        assert!(page_id("../databases/1d2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b").is_err());
+        assert!(page_id("1d2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b?x=1").is_err());
+    }
 
     #[test]
     fn location_and_memo_go_to_text_properties() {
