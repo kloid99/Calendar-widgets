@@ -283,7 +283,7 @@ fn patch_when(period: &Value, tz: &str) -> (Value, Value) {
     (s, e)
 }
 
-pub async fn create(st: &AppState, ev: &Value, tz: &str) -> Res<()> {
+pub async fn create(st: &AppState, ev: &Value, tz: &str) -> Res<String> {
     let cid = ev["calendar"]["calendarId"].as_str().unwrap_or_default();
     let (s, e) = when(&ev["period"], tz);
     let mut body = json!({"summary": ev["summary"], "start": s, "end": e});
@@ -295,7 +295,7 @@ pub async fn create(st: &AppState, ev: &Value, tz: &str) -> Res<()> {
     if ev["recurrence"].is_array() {
         body["recurrence"] = ev["recurrence"].clone();
     }
-    api(st, Method::POST, &format!("/calendars/{}/events", enc(cid)), Some(body)).await.map(|_| ())
+    api(st, Method::POST, &format!("/calendars/{}/events", enc(cid)), Some(body)).await.map(|r| r["id"].as_str().unwrap_or_default().to_string())
 }
 
 pub async fn update(st: &AppState, u: &Value, tz: &str) -> Res<()> {
