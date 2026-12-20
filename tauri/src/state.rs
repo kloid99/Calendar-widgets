@@ -51,6 +51,8 @@ pub struct Config {
     pub mode: String,
     pub shortcut: bool,
     pub first_run_done: bool,
+    /// 크게 보기 중이면 되돌릴 위치·크기 (x, y, 너비, 높이). 비정상 종료 뒤 시작할 때 복구한다.
+    pub full_prev: Option<(i32, i32, u32, u32)>,
     pub notion_sources: Vec<NotionSource>,
     pub google_client_id: String,
     pub google_email: String,
@@ -63,6 +65,7 @@ impl Default for Config {
             first_run_done: false,
             notion_sources: vec![],
             google_client_id: String::new(),
+            full_prev: None,
             google_email: String::new(),
         }
     }
@@ -111,12 +114,10 @@ impl AppState {
     }
 
     pub fn update_cfg<F: FnOnce(&mut Config)>(&self, f: F) -> Res<()> {
-        let snapshot = {
-            let mut c = self.cfg.lock().unwrap();
-            f(&mut c);
-            c.clone()
-        };
-        let json = serde_json::to_string_pretty(&snapshot).unwrap_or_default();
+        // 파일 쓰기까지 같은 잠금 안에서 해야 오래된 복사본이 나중에 덮어쓰지 않는다.
+        let mut c = self.cfg.lock().unwrap();
+        f(&mut c);
+        let json = serde_json::to_string_pretty(&*c).unwrap_or_default();
         write_atomic(&self.dir.join("config.json"), json.as_bytes())
     }
 
@@ -125,18 +126,17 @@ impl AppState {
     }
 
     pub fn set_secret(&self, k: &str, v: Option<&str>) -> Res<()> {
-        let bytes = {
-            let mut s = self.secrets.lock().unwrap();
-            match v {
-                Some(v) if !v.is_empty() => {
-                    s.insert(k.into(), v.into());
-                }
-                _ => {
-                    s.remove(k);
-                }
+        // 파일 쓰기까지 잠금을 유지한다(오래된 비밀값이 나중에 덮어쓰는 것을 막는다).
+        let mut s = self.secrets.lock().unwrap();
+        match v {
+            Some(v) if !v.is_empty() => {
+                s.insert(k.into(), v.into());
             }
-            serde_json::to_vec(&*s).unwrap_or_default()
-        };
+            _ => {
+                s.remove(k);
+            }
+        }
+        let bytes = serde_json::to_vec(&*s).unwrap_or_default();
         let enc = dpapi::protect(&bytes)
             .ok_or_else(|| AppErr::new("storage", "토큰을 안전하게 저장하지 못했어요."))?;
         write_atomic(&self.dir.join("secrets.bin"), &enc)
@@ -198,8 +198,9 @@ mod dpapi {
 
 pub fn add_days_ymd(s: &str, n: i64) -> String {
     // 'YYYY-MM-DD' 에 n일을 더한다 (율리우스 일수로 계산해서 시간대 영향 없음)
-    let p: Vec<i64> = s.get(0..10).unwrap_or("1970-01-01").split('-').map(|x| x.parse().unwrap_or(1)).collect();
-    let (y, m, d) = (p[0], p[1], p[2]);
+    // 형식이 틀려도 패닉하지 않게(panic=abort라 앱이 꺼진다) 모자란 칸은 기본값으로 채운다.
+    let mut it = s.get(0..10).unwrap_or("1970-01-01").split('-').map(|x| x.parse::<i64>().unwrap_or(1));
+    let (y, m, d) = (it.next().unwrap_or(1970), it.next().unwrap_or(1), it.next().unwrap_or(1));
     let a = (14 - m) / 12;
     let yy = y + 4800 - a;
     let mm = m + 12 * a - 3;
@@ -224,5 +225,8 @@ mod tests {
         assert_eq!(add_days_ymd("2026-12-31", 1), "2027-01-01");
         assert_eq!(add_days_ymd("2024-03-01", -1), "2024-02-29");
         assert_eq!(add_days_ymd("2026-12-14T09:00:00+09:00", -31), "2026-11-13");
+        // 형식이 틀려도 패닉하지 않는다.
+        let _ = add_days_ymd("2026/12/01", 1);
+        let _ = add_days_ymd("한글한글한글한글", 1);
     }
 }

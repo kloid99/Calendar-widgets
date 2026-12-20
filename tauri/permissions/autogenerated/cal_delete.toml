@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cal-delete"
+description = "Enables the cal_delete command without any pre-configured scope."
+commands.allow = ["cal_delete"]
+
+[[permission]]
+identifier = "deny-cal-delete"
+description = "Denies the cal_delete command without any pre-configured scope."
+commands.deny = ["cal_delete"]

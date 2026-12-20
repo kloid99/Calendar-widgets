@@ -25,11 +25,14 @@ const TAURI=window.__TAURI__||null;
 const invoke=(cmd,args)=>TAURI?TAURI.core.invoke(cmd,args):Promise.reject({code:'none',message:'앱 안에서 실행해야 캘린더를 불러올 수 있어요.'});
 const cacheKey=inp=>'cache.'+inp.timeMin.slice(0,10)+'.'+inp.timeMax.slice(0,10);
 // 예전 화면 코드가 쓰던 watchTool/callTool/invalidate 모양을 그대로 흉내 내서, 아래 달력 코드는 거의 바꾸지 않았다.
+// 일정 캐시는 최근에 저장한 4개 기간만 남긴다.
+function pruneCache(){try{const ks=Object.keys(localStorage).filter(k=>k.startsWith('ncw.cache.'));if(ks.length<=4)return;const at=k=>{try{return JSON.parse(localStorage.getItem(k)).at||0}catch(e){return 0}};ks.sort((a,b)=>at(b)-at(a)).slice(4).forEach(k=>localStorage.removeItem(k))}catch(e){}}
 const backend={
   watchTool(_s,_t,inp,cb,opt){
     let dead=false;const key=cacheKey(inp);
-    const c=store.get(key,null);if(c&&c.payload)cb({type:'data',result:{payload:c.payload,cache:{storedAt:c.at}}});
-    const run=()=>invoke('cal_list',{timeMin:inp.timeMin,timeMax:inp.timeMax}).then(p=>{if(dead)return;store.set(key,{at:Date.now(),payload:p});cb({type:'data',result:{payload:p}})},err=>{if(!dead)cb({type:'error',error:err})});
+    // 24시간 넘은 캐시는 쓰지 않는다.
+    const c=store.get(key,null);if(c&&c.payload&&Date.now()-c.at<864e5)cb({type:'data',result:{payload:c.payload,cache:{storedAt:c.at}}});
+    const run=()=>invoke('cal_list',{timeMin:inp.timeMin,timeMax:inp.timeMax}).then(p=>{if(dead)return;store.set(key,{at:Date.now(),payload:p});pruneCache();cb({type:'data',result:{payload:p}})},err=>{if(!dead)cb({type:'error',error:err})});
     run();const t=setInterval(run,(opt&&opt.refetchInterval)||300000);
     return ()=>{dead=true;clearInterval(t)};
   },
@@ -40,27 +43,36 @@ const backend={
 let today=sod(new Date());
 const st={month:som(today),sel:ymd(today),cals:[],events:[],at:null,err:null,loading:true};
 let hidden=new Set(store.get('hidden',[]));
+let view=store.get('view','month')==='week'?'week':'month'; // 'month' 달력 / 'week' 주간 계획표
 // theme: 'system' follows Windows (color-scheme: light dark); 'light'/'dark' force one
 let curTheme=store.get('theme','system');
 // clock: '12' = 오전/오후, '24' = 24시간
 let curClock=store.get('clock','12')==='24'?'24':'12';
 const tf=d=>{const h=d.getHours(),m=pad(d.getMinutes());if(curClock==='24')return `${pad(h)}:${m}`;return `${h<12?'오전':'오후'} ${h%12||12}:${m}`};
 function tpBuild(sp){
-  const id=sp.dataset.for,v=F(id).value||'09:00',[H,M]=v.split(':').map(Number),dis=F(id).disabled?' disabled':'';
+  const id=sp.dataset.for,v=F(id).value||'09:00',[H,M]=v.split(':').map(Number),dis=F(id).disabled?' disabled':'',end=sp.dataset.end==='1'; // 종료 칸은 24시(자정)까지
+  const mid=end&&H>=24,mdis=mid?' disabled':dis;
   const mins=[];for(let i=0;i<60;i+=5)mins.push(i);if(!mins.includes(M))mins.push(M),mins.sort((a,b)=>a-b);
-  const mo=mins.map(i=>`<option value="${i}"${i===M?' selected':''}>${pad(i)}분</option>`).join('');
+  const mo=mins.map(i=>`<option value="${i}"${i===M&&!mid?' selected':''}>${pad(i)}분</option>`).join('');
   let hh;
-  if(curClock==='24')hh=`<select data-p="h24" aria-label="시"${dis}>${[...Array(24).keys()].map(i=>`<option value="${i}"${i===H?' selected':''}>${pad(i)}시</option>`).join('')}</select>`;
-  else hh=`<select data-p="ap" aria-label="오전/오후"${dis}><option value="0"${H<12?' selected':''}>오전</option><option value="12"${H>=12?' selected':''}>오후</option></select><select data-p="h12" aria-label="시"${dis}>${[12,1,2,3,4,5,6,7,8,9,10,11].map(i=>`<option value="${i%12}"${i%12===H%12?' selected':''}>${i}시</option>`).join('')}</select>`;
-  sp.innerHTML=hh+`<select data-p="m" aria-label="분"${dis}>${mo}</select>`;
+  if(curClock==='24')hh=`<select data-p="h24" aria-label="시"${dis}>${[...Array(end?25:24).keys()].map(i=>`<option value="${i}"${i===H?' selected':''}>${pad(i)}시</option>`).join('')}</select>`;
+  else hh=`<select data-p="ap" aria-label="오전/오후"${dis}><option value="0"${H<12?' selected':''}>오전</option><option value="12"${H>=12&&!mid?' selected':''}>오후</option>${end?`<option value="24"${mid?' selected':''}>자정</option>`:''}</select><select data-p="h12" aria-label="시"${mdis}>${[12,1,2,3,4,5,6,7,8,9,10,11].map(i=>`<option value="${i%12}"${i%12===H%12&&!mid?' selected':''}>${i}시</option>`).join('')}</select>`;
+  sp.innerHTML=hh+`<select data-p="m" aria-label="분"${mdis}>${mo}</select>`;
 }
-function tpRead(sp){const g=k=>{const x=sp.querySelector(`[data-p=${k}]`);return x?+x.value:0};const h=curClock==='24'?g('h24'):g('ap')+g('h12');F(sp.dataset.for).value=`${pad(h)}:${pad(g('m'))}`}
+function tpRead(sp){const g=k=>{const x=sp.querySelector(`[data-p=${k}]`);return x?+x.value:0};const h=curClock==='24'?g('h24'):g('ap')===24?24:g('ap')+g('h12');const was=F(sp.dataset.for).value;F(sp.dataset.for).value=h>=24?'24:00':`${pad(h)}:${pad(g('m'))}`;
+  if(sp.dataset.end==='1'&&(h>=24)!==(was==='24:00'))tpBuild(sp)} // 자정을 고르거나 풀면 시·분 칸을 다시 그린다
 function tpAll(){for(const sp of document.querySelectorAll('.tp'))tpBuild(sp)}
 document.addEventListener('change',e=>{const sp=e.target.closest&&e.target.closest('.tp');if(sp)tpRead(sp)});
 const theme=()=>curTheme==='light'||curTheme==='dark'?curTheme:'system';
 const DESIGNS=[['base','기본','흰 바탕에 얇은 칸선. 가장 담백해요'],['a','유리','반투명한 달력 판, 파란 강조색'],['b','선','칸선 없이 가로줄만. 오늘은 빨간 줄로 표시해요'],['c','유리와 선','은은한 색 번짐 위에 가로줄 달력'],['sunset','노을','코랄에서 분홍으로 번지는 바탕, 둥근 일정'],['mint','민트 소다','청록 바탕에 둥근 흰 칸'],['aurora','오로라','어두운 남보라 바탕에 빛이 번져요'],['pop','팝 블록','원색과 굵은 테두리, 꽉 찬 색 일정']];
 let curDesign=store.get('design','base');if(!DESIGNS.some(d=>d[0]===curDesign))curDesign='base';
-function applyTheme(){const t=theme(),r=document.documentElement;if(t==='system')delete r.dataset.theme;else r.dataset.theme=t;if(curDesign==='base')delete r.dataset.design;else r.dataset.design=curDesign}
+// 글꼴: base = 테마 기본, custom = 직접 입력한 설치 글꼴
+const FONTS=[['base','기본','테마 글꼴'],['noto','Noto Sans KR','앱 내장'],['pretendard','Pretendard','앱 내장'],['wanted','원티드 산스','앱 내장'],['malgun','맑은 고딕','Windows'],['gulim','굴림','Windows'],['dotum','돋움','Windows'],['batang','바탕','Windows'],['gungsuh','궁서','Windows'],['custom','직접 입력','설치된 글꼴']];
+let curFont=store.get('font','base');if(!FONTS.some(f=>f[0]===curFont))curFont='base';
+const fontName=n=>String(n||'').replace(/["'\\;{}<>]/g,'').trim().slice(0,60);
+function fontInstalled(n){try{const c=document.createElement('canvas').getContext('2d'),t='가나다라 일정 Agenda 0123';return['monospace','serif'].some(b=>{c.font=`20px ${b}`;const w=c.measureText(t).width;c.font=`20px "${n}",${b}`;return c.measureText(t).width!==w})}catch(e){return true}}
+function applyFont(){const r=document.documentElement,n=fontName(store.get('fontCustom',''));if(curFont==='base'||(curFont==='custom'&&!n)){delete r.dataset.font;r.style.removeProperty('--uf');return}r.dataset.font=curFont;if(curFont==='custom')r.style.setProperty('--uf',`"${n}","Noto Sans KR",sans-serif`);else r.style.removeProperty('--uf')}
+function applyTheme(){applyFont();const t=theme(),r=document.documentElement;if(t==='system')delete r.dataset.theme;else r.dataset.theme=t;if(curDesign==='base')delete r.dataset.design;else r.dataset.design=curDesign}
 applyTheme();
 // 업데이트 시각은 새로고침 버튼이나 5분 자동 새로고침 때만 바뀜 (월 이동으로는 안 바뀜)
 let syncReq=true;
@@ -153,7 +165,7 @@ function watch(){
   if(!mcp)return;
   if(unwatch)unwatch();
   st.loading=true;render();
-  unwatch=mcp.watchTool(SRV,T_LIST,input(),ev=>{ev.type==='data'?ingest(ev.result):onErr(ev.error)},{cache:{staleTime:60000,gcTime:86400000},refetchInterval:300000});
+  unwatch=mcp.watchTool(SRV,T_LIST,input(),ev=>{ev.type==='data'?ingest(ev.result):onErr(ev.error)},{refetchInterval:300000});
 }
 async function refresh(){if(!mcp)return;syncReq=true;soonAt=0;try{await mcp.invalidate(SRV,T_LIST)}catch(e){}watch()}
 
@@ -187,6 +199,7 @@ function render(){
     else if(st.err){b.hidden=false;b.textContent='다시 시도';b.dataset.a='retry'}
     else{b.hidden=false;b.textContent='연결 설정';b.dataset.a='setup'}}
   else m.hidden=true;
+  if(view==='week')m.hidden=true; // 주간 계획표는 캘린더 연결과 상관없다
   grid.style.gridTemplateRows=`repeat(${weeks},minmax(0,1fr))`;
   grid.classList.toggle('narrow',grid.clientWidth/7<96); // 칸이 좁으면 칩 여백을 줄이고 끝을 흐리게
   const cw=grid.clientWidth/7,ch=grid.clientHeight/weeks;
@@ -327,7 +340,7 @@ function renderList(){
   const flat=[];let html='';
   for(const d of days){
     const day=evs.filter(e=>e.e>e.s?(e.s<addDays(d,1)&&e.e>d):(e.s>=d&&e.s<addDays(d,1))).sort((x,y)=>(y.all-x.all)||(x.s-y.s));
-    if(listTab==='week'||true){
+    {
       const n=Math.round((d-t)/864e5),nm=n===0?'오늘':n===1?'내일':`${DOW[d.getDay()]}요일`;
       if(listTab==='today'&&!day.length)continue;
       if(listTab==='week')html+=`<div class="qg${n===0?' now':''}">${nm} <span>${d.getMonth()+1}월 ${d.getDate()}일</span></div>`;
@@ -387,7 +400,7 @@ function renderSearch(){
   if(!found){box.innerHTML='<div class="none">일정을 읽는 중…</div>';return}
   if(!q){box.innerHTML='';return}
   if(!h.length){box.innerHTML='<div class="none">찾는 일정이 없어요.</div>';return}
-  const mark=t=>{const x=esc(t),k=esc(q),i=x.toLowerCase().indexOf(k.toLowerCase());return i<0?x:x.slice(0,i)+'<mark>'+x.slice(i,i+k.length)+'</mark>'+x.slice(i+k.length)};
+  const mark=t=>{const s=String(t==null?'':t),l=s.toLowerCase(),i=l.length===s.length?l.indexOf(q.toLowerCase()):-1;return i<0?esc(s):esc(s.slice(0,i))+'<mark>'+esc(s.slice(i,i+q.length))+'</mark>'+esc(s.slice(i+q.length))};
   const now=sod(new Date()),yr=now.getFullYear();
   const row=(e,i)=>{const sub=[DOW[e.s.getDay()]+'요일',e.loc,e.cal.name].filter(Boolean).join(' · ');
     return `<button type="button" class="qr${e.done?' done':''}" style="--c:${ecol(e)}" data-i="${i}"><span class="qd"><b>${e.s.getDate()}</b><small>${e.s.getFullYear()!==yr?e.s.getFullYear()+'.':''}${e.s.getMonth()+1}월</small></span><span class="qm"><span class="qt">${sb(e.cal)}${mark(e.summary)}</span><small>${mark(sub)}</small></span><span class="qh">${esc(e.all?'종일':tf(e.s))}</span></button>`};
@@ -675,22 +688,259 @@ F('prev').addEventListener('click',()=>go(-1));
 F('next').addEventListener('click',()=>go(1));
 F('bToday').addEventListener('click',goToday);
 F('bRef').addEventListener('click',refresh);
-F('bAdd').addEventListener('click',()=>{if(!writable().length){toast('쓸 수 있는 캘린더를 아직 불러오지 못했어요.');return}openSheet(null)});
+F('bAdd').addEventListener('click',()=>{if(view==='week'){openPlan(null);return}if(!writable().length){toast('쓸 수 있는 캘린더를 아직 불러오지 못했어요.');return}openSheet(null)});
 F('msgB').addEventListener('click',async e=>{
   if(e.currentTarget.dataset.a==='setup')openConnect();
   else refresh()});
 document.addEventListener('keydown',e=>{
-  const open=['ovE','ovF','ovL','ovU','ovC','ovD','ovS','ovT'].find(id=>!F(id).hidden);
+  const open=['ovW','ovE','ovF','ovL','ovU','ovC','ovD','ovS','ovT'].find(id=>!F(id).hidden);
+  if(e.key==='F11'&&!F('bFull').hidden){e.preventDefault();if(!open)setFull(!fullOn);return} // 설치한 앱에서만(버튼이 보일 때)
+  if(e.key==='Escape'&&!open&&fullOn&&!/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)){setFull(false);return}
   if(e.key==='Escape'&&open){if(open==='ovE'&&busy)return;open==='ovE'?closeSheet():F(open).hidden=true;return}
+  if(view==='week')return;
   if(open||/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))return;
   if(e.key==='ArrowLeft'||e.key==='PageUp')go(-1);
   else if(e.key==='ArrowRight'||e.key==='PageDown')go(1);
 });
 
+// ---------- 주간 계획표: 날짜와 상관없이 매주 반복되는 시간표 (이 기기 localStorage에만 저장) ----------
+// 일정 하나 = {id, title, days:[0=월 … 6=일], s:시작(분), e:끝(분, 1440=자정), color, memo}
+const WD=['월','화','수','목','금','토','일'];
+const WSNAP=15; // 끌어서 옮기기·늘리기 단위(분). 빈 칸을 누르면 30분 단위로 시작
+const W_ICON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M9 9v12M15 9v12"/></svg>';
+const M_ICON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/><path d="M7.5 13.5h.01M12 13.5h.01M16.5 13.5h.01M7.5 17.5h.01M12 17.5h.01" stroke-width="2.6"/></svg>';
+const okItem=x=>x&&typeof x.id==='string'&&Array.isArray(x.days)&&x.days.length&&x.days.every(d=>Number.isInteger(d)&&d>=0&&d<7)&&Number.isFinite(x.s)&&Number.isFinite(x.e)&&x.s>=0&&x.e<=1440&&x.e>x.s;
+let plan=(()=>{const v=store.get('weekly',null);return (v&&Array.isArray(v.items)?v.items:[]).filter(okItem).map(x=>({...x,title:String(x.title||''),color:HEX.test(x.color||'')?x.color:PAL[1],memo:String(x.memo||''),nt:x.nt===true}))})();
+function savePlan(){store.set('weekly',{v:1,items:plan})}
+// 시간 칸: 칸이 나뉘는 시각(분, 0~1440). 칸마다 높이가 같아서 길게 하는 일은 한 칸으로 줄여 볼 수 있다.
+const okMarks=v=>Array.isArray(v)&&v.length>=2&&v.length<=97&&v.every((m,i)=>Number.isInteger(m)&&m>=0&&m<=1440&&(i===0||m>v[i-1]));
+const evenMarks=(a,b,st)=>{const r=[];for(let m=a;m<b;m+=st)r.push(m);r.push(b);return r};
+function wOpt(){const o=store.get('weeklyOpt',{})||{};return {marks:okMarks(o.marks)?o.marks:null,first:o.first===0?0:1,from:Number.isInteger(o.from)&&o.from>=0&&o.from<=12?o.from:7,to:Number.isInteger(o.to)&&o.to>=13&&o.to<=24?o.to:23}}
+const wdOf=d=>(d.getDay()+6)%7;
+const wOrder=()=>wOpt().first===1?[0,1,2,3,4,5,6]:[6,0,1,2,3,4,5];
+const mhm=m=>`${pad(Math.floor(m/60)%24)}:${pad(m%60)}`;
+const toMin=v=>{const [h,m]=String(v).split(':').map(Number);return h*60+m};
+const mtf=m=>m>=1440?(curClock==='24'?'24:00':'자정'):tf(new Date(2000,0,1,Math.floor(m/60),m%60));
+// 12시간제에서 오전·오후가 같으면 끝 시각의 오전·오후는 뺀다 (좁은 칸에서 덜 잘리게)
+const mspan=x=>{const a=mtf(x.s),b=mtf(x.e);return curClock==='12'&&a.slice(0,2)===b.slice(0,2)&&x.e<1440?a+'–'+b.slice(3):a+'–'+b};
+const hourLabel=h=>curClock==='24'?`${pad(h)}:00`:h===24?'자정':`${h<12?'오전':'오후'} ${h%12||12}시`;
+const daysText=ds=>{const k=[...ds].sort().join('');return k==='0123456'?'매일':k==='01234'?'평일':k==='56'?'주말':wOrder().filter(d=>ds.includes(d)).map(d=>WD[d]).join('·')};
+// 칸 경계. 칸 밖의 일정이 있으면 그 시각까지 한 칸을 덧붙인다.
+function planMarks(){const o=wOpt(),mk=o.marks?o.marks.slice():evenMarks(o.from*60,o.to*60,60);
+  for(const x of plan){if(x.s<mk[0])mk.unshift(Math.floor(x.s/60)*60);if(x.e>mk[mk.length-1])mk.push(Math.min(1440,Math.ceil(x.e/60)*60))}
+  return mk}
+const mkText=mk=>mk.map(m=>m%60?Math.floor(m/60)+':'+pad(m%60):String(m/60)).join(', ');
+function parseMarks(t){const r=[];for(const tok of String(t).split(/[,\s·]+/).filter(Boolean)){const m=/^(\d{1,2})(?::(\d{2}))?시?$/.exec(tok);if(!m)return null;const v=+m[1]*60+(m[2]?+m[2]:0);if(+m[1]>24||(m[2]&&+m[2]>59)||v>1440)return null;r.push(v)}
+  const u=[...new Set(r)].sort((x,y)=>x-y);return u.length>=2&&u.length<=97?u:null}
+// 왼쪽 눈금 글자: 오전/오후는 처음과 바뀔 때만
+function markLabel(m,prev){const h=Math.floor(m/60),mm=m%60;if(curClock==='24')return pad(h)+':'+pad(mm);if(m>=1440)return '자정';
+  const t=(h%12||12)+(mm?':'+pad(mm):'시');return prev==null||(prev<720)!==(m<720)?(m<720?'오전 ':'오후 ')+t:t}
+// 시각(분) ↔ 세로 위치(px). 칸 안에서는 고르게, 칸마다 높이 rh.
+const wY=m=>{const k=wGeo.mk,r=wGeo.rh;if(m<=k[0])return 0;for(let i=0;i<k.length-1;i++)if(m<=k[i+1])return (i+(m-k[i])/(k[i+1]-k[i]))*r;return (k.length-1)*r};
+const wRow=m=>{const k=wGeo.mk;let i=0;while(i<k.length-2&&m>=k[i+1])i++;return i};
+let wGeo=null,wdrag=null;
+const wZ=()=>document.documentElement.classList.contains('full')?2:1; // 크게 보기 배율
+function renderPlan(){
+  if(view!=='week'||wdrag)return;
+  const box=F('wvb'),g=F('wvg'),mk=planMarks(),a=mk[0],b=mk[mk.length-1],rows=mk.length-1,order=wOrder();
+  const z=wZ(); // 크게 보기에서는 글씨가 2배라 칸 높이 기준도 2배
+  const rh=Math.max(36*z,Math.floor((box.clientHeight||420)/rows)); // 창이 넉넉하면 꽉 채우고, 낮으면 스크롤
+  const now=new Date(),nm=now.getHours()*60+now.getMinutes(),td=wdOf(now),ws=addDays(sod(now),-order.indexOf(td));
+  wGeo={mk,a,b,rh};
+  F('wv').style.setProperty('--hp',rh+'px');g.style.height=rows*rh+'px';
+  F('wvh').innerHTML='<div></div>'+order.map((d,i)=>`<div class="${d===td?'tdy':''}"><span>${WD[d]}<small>${addDays(ws,i).getDate()}</small></span></div>`).join('');
+  let gut='<div class="wgut" title="눌러서 시간 칸 바꾸기">';for(let i=0;i<rows;i++)gut+=`<span class="${i?'':'f'}" style="top:${i*rh}px">${markLabel(mk[i],i?mk[i-1]:null)}</span>`;gut+='</div>';
+  let cols='';
+  for(const d of order){
+    const its=plan.filter(x=>x.days.includes(d)).sort((x,y)=>(x.s-y.s)||(y.e-x.e)||x.title.localeCompare(y.title));
+    let out='',grp=[],end=-1;
+    // 시간이 겹치는 일정끼리 묶어 한 요일 칸을 나눠 쓴다
+    const flush=()=>{const lanes=[],ls=grp.map(x=>{let l=0;while(lanes[l]!=null&&lanes[l]>x.s)l++;lanes[l]=x.e;return l});
+      grp.forEach((x,i)=>{const n=lanes.length,top=wY(x.s),ht=Math.max(18*z,wY(x.e)-wY(x.s)-2),on=d===td&&nm>=x.s&&nm<x.e,sm=ht<34*z;
+        out+=`<button type="button" class="chip all wb${sm?' sm':''}${ht>=54*z?' tall':''}${on?' on':''}" style="--c:${x.color};top:${top+1}px;height:${ht}px;left:calc(${ls[i]} * 100% / ${n} + 2px);width:calc(100% / ${n} - 4px)" data-w="${esc(x.id)}" data-day="${d}" title="${esc(x.title+' · '+daysText(x.days)+' '+mspan(x)+(x.memo?'\n'+x.memo:''))}"><span class="t">${esc(x.title)}</span>${x.nt?'':`<span class="h">${esc(mspan(x))}</span>`}${ht>72*z&&x.memo?`<span class="m">${esc(x.memo)}</span>`:''}<span class="rs" aria-hidden="true"></span></button>`});grp=[]};
+    for(const x of its){if(grp.length&&x.s>=end)flush();grp.push(x);end=Math.max(end,x.e)}
+    if(grp.length)flush();
+    const nowLine=d===td&&nm>=a&&nm<=b?`<div class="wnow" style="top:${wY(nm)-1}px"></div>`:'';
+    cols+=`<div class="wc${d===td?' tdy':''}${d>=5?' we':''}" data-day="${d}" aria-label="${WD[d]}요일">${out}${nowLine}</div>`;
+  }
+  g.innerHTML=gut+cols;
+  F('wvh').style.paddingRight=(box.offsetWidth-box.clientWidth)+'px'; // 스크롤 막대만큼 머리줄을 맞춘다
+  F('wEmpty').hidden=plan.length>0;
+}
+function planScroll(){
+  if(!wGeo)return;const box=F('wvb'),{a,b,rh}=wGeo,n=new Date(),nm=n.getHours()*60+n.getMinutes();
+  box.scrollTop=Math.max(0,nm>=a&&nm<b?wY(nm)-rh:wY(plan.length?Math.min(...plan.map(x=>x.s)):a)-6);
+}
+function applyView(anim){
+  const w=view==='week',b=F('bWeek');
+  F('cal').hidden=w;F('wv').hidden=!w;
+  for(const id of ['mTw','stat','bToday','prev','next'])F(id).hidden=w;
+  F('wTi').hidden=!w;
+  b.innerHTML=w?M_ICON:W_ICON;b.setAttribute('aria-pressed',String(w));b.title=w?'달력으로 돌아가기':'주간 계획표';b.setAttribute('aria-label',b.title);
+  F('bAdd').title=w?'주간 일정 추가':'일정 추가';F('bAdd').setAttribute('aria-label',F('bAdd').title);
+  if(w){renderPlan();planScroll()}else render();
+  const el=w?F('wv'):F('cal');
+  if(anim&&!RM.matches&&el.animate)el.animate([{opacity:0,translate:'0 6px'},{opacity:1,translate:'0 0'}],{duration:240,easing:EASE});
+}
+F('bWeek').addEventListener('click',()=>{view=view==='week'?'month':'week';store.set('view',view);applyView(true)});
+new ResizeObserver(()=>{if(view!=='week')return;cancelAnimationFrame(renderPlan.raf);renderPlan.raf=requestAnimationFrame(renderPlan)}).observe(F('wvb'));
+setInterval(()=>{if(view==='week')renderPlan()},30000); // 지금 시각 선·진행 중 표시
+
+// 마우스: 빈 칸을 누르면 1시간 추가, 끌면 그 구간으로 추가 / 일정을 끌면 옮기기, 아래 끝을 끌면 길이 바꾸기
+// 터치: 손가락으로 위아래 스크롤하고, 누르면 추가·수정 창
+const wMin=y=>{const k=wGeo.mk,t=(y-F('wvg').getBoundingClientRect().top)/wGeo.rh,i=Math.max(0,Math.min(k.length-2,Math.floor(t)));return k[i]+(t-i)*(k[i+1]-k[i])};
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+const wColAt=(x,y)=>document.elementsFromPoint(x,y).find(n=>n.classList&&n.classList.contains('wc'))||null;
+let wPT='mouse';
+function wSlot(col,s,e,cls,label){
+  let el=F('wvg').querySelector('.'+cls);
+  if(!el){el=document.createElement('div');el.className=cls;el.setAttribute('aria-hidden','true')}
+  if(el.parentNode!==col)col.appendChild(el);
+  el.style.top=wY(s)+1+'px';el.style.height=Math.max(14*wZ(),wY(e)-wY(s)-2)+'px';el.textContent=label;
+}
+const wUnslot=cls=>{const el=F('wvg').querySelector('.'+cls);if(el)el.remove()};
+F('wvg').addEventListener('pointerdown',e=>{
+  wPT=e.pointerType;if(e.button!==0||e.pointerType==='touch'||!wGeo)return;
+  const blk=e.target.closest('.wb');
+  if(blk){const x=plan.find(p=>p.id===blk.dataset.w);if(!x)return;
+    wdrag={k:e.target.classList.contains('rs')?'rs':'mv',x,el:blk,day:+blk.dataset.day,s:x.s,e:x.e,m0:wMin(e.clientY),sx:e.clientX,sy:e.clientY,id:e.pointerId,moved:false};
+  }else{const col=e.target.closest('.wc');if(!col)return;
+    wdrag={k:'new',col,day:+col.dataset.day,m0:wMin(e.clientY),sx:e.clientX,sy:e.clientY,id:e.pointerId,moved:false};}
+  e.preventDefault();F('wvg').setPointerCapture(e.pointerId);
+});
+F('wvg').addEventListener('pointermove',e=>{
+  if(!wGeo)return;
+  const d=wdrag;
+  if(!d){ // 마우스를 올린 칸에 1시간짜리 자리 미리 보기
+    if(e.pointerType==='touch')return;
+    const col=!e.target.closest('.wb')&&e.target.closest('.wc');
+    if(!col){wUnslot('wslot');return}
+    const i=wRow(wMin(e.clientY)),s=wGeo.mk[i],en=wGeo.mk[i+1];wSlot(col,s,en,'wslot','+ '+mspan({s,e:en}));return}
+  if(e.pointerId!==d.id)return;
+  if(!d.moved&&Math.hypot(e.clientX-d.sx,e.clientY-d.sy)<5)return;
+  if(!d.moved){d.moved=true;wUnslot('wslot');document.body.classList.add('dragging');if(d.el)d.el.classList.add('drag')}
+  const m=wMin(e.clientY),{a,b}=wGeo;
+  if(d.k==='new'){
+    const s=clamp(Math.floor(Math.min(d.m0,m)/WSNAP)*WSNAP,a,b-WSNAP),en=clamp(Math.ceil(Math.max(d.m0,m)/WSNAP)*WSNAP,s+WSNAP,b);
+    d.ns=s;d.ne=en;wSlot(d.col,s,en,'wsel',mspan({s,e:en}));
+  }else if(d.k==='mv'){
+    const dur=d.e-d.s,s=clamp(d.s+Math.round((m-d.m0)/WSNAP)*WSNAP,a,b-dur);
+    let day=d.day;if(d.x.days.length===1){const c=wColAt(e.clientX,e.clientY);if(c)day=+c.dataset.day} // 여러 요일 일정은 시간만 옮긴다
+    d.ns=s;d.ne=s+dur;d.nd=day;
+    const col=F('wvg').querySelector(`.wc[data-day="${day}"]`);if(col&&d.el.parentNode!==col)col.appendChild(d.el);
+    d.el.style.left='2px';d.el.style.width='calc(100% - 4px)';d.el.style.top=wY(s)+1+'px';d.el.style.height=Math.max(18*wZ(),wY(s+dur)-wY(s)-2)+'px';
+    const ht=d.el.querySelector('.h');if(ht)ht.textContent=mspan({s,e:s+dur});
+  }else{
+    const en=clamp(d.e+Math.round((m-d.m0)/WSNAP)*WSNAP,d.s+WSNAP,b);d.ne=en;
+    d.el.style.height=Math.max(18*wZ(),wY(en)-wY(d.s)-2)+'px';d.el.classList.remove('sm');const ht=d.el.querySelector('.h');if(ht)ht.textContent=mspan({s:d.s,e:en});
+  }
+});
+// 왼쪽 시간 눈금을 누르면 설정의 '시간 칸'으로
+F('wvg').addEventListener('click',e=>{if(!e.target.closest('.wgut'))return;openSettings();const i=F('sCals').querySelector('[data-wmarks]');if(i){i.scrollIntoView({block:'center'});i.focus();i.select()}});
+F('wvg').addEventListener('pointerleave',()=>{if(!wdrag)wUnslot('wslot')});
+function wDrop(e,cancel){
+  const d=wdrag;if(!d||(e&&e.pointerId!==d.id))return;wdrag=null;document.body.classList.remove('dragging');
+  if(cancel){renderPlan();return}
+  if(!d.moved){
+    if(d.k==='new'){const i=wRow(d.m0);openPlan(null,{day:d.day,s:wGeo.mk[i],e:wGeo.mk[i+1]})}
+    else openPlan(d.x);
+  }else if(d.k==='new')openPlan(null,{day:d.day,s:d.ns,e:d.ne});
+  else if(d.k==='mv'&&(d.ns!==d.s||d.nd!==d.day)){d.x.s=d.ns;d.x.e=d.ne;if(d.nd!==d.day)d.x.days=[d.nd];savePlan();toast(`${daysText(d.x.days)} ${mspan(d.x)}로 옮겼어요.`)}
+  else if(d.k==='rs'&&d.ne!==d.e){d.x.e=d.ne;savePlan();toast(`${mspan(d.x)}로 바꿨어요.`)}
+  renderPlan();
+}
+F('wvg').addEventListener('pointerup',e=>wDrop(e,false));
+F('wvg').addEventListener('pointercancel',e=>wDrop(e,true));
+F('wvg').addEventListener('lostpointercapture',e=>{if(wdrag&&e.pointerId===wdrag.id)wDrop(e,true)});
+// 터치로 누를 때와 키보드(Enter·Space)로 일정을 고를 때
+F('wvg').addEventListener('click',e=>{
+  if(wPT!=='touch'&&e.detail!==0)return;
+  const blk=e.target.closest('.wb');if(blk){const x=plan.find(p=>p.id===blk.dataset.w);if(x)openPlan(x);return}
+  const col=e.target.closest('.wc');if(!col||!wGeo)return;
+  const i=wRow(wMin(e.clientY));openPlan(null,{day:+col.dataset.day,s:wGeo.mk[i],e:wGeo.mk[i+1]});
+});
+
+// 추가·수정 창
+let wCur=null,wDaySel=new Set(),wColorV=PAL[1];
+function wNote(t){F('wNote').textContent=t||''}
+function paintDays(){
+  F('wDays').innerHTML=wOrder().map(d=>`<button type="button" data-d="${d}" aria-pressed="${wDaySel.has(d)}" aria-label="${WD[d]}요일">${WD[d]}</button>`).join('')
+    ;for(const b of F('wQuick').children)b.setAttribute('aria-pressed',String([...b.dataset.q].map(Number).sort().join('')===[...wDaySel].sort().join('')));
+}
+function paintWColor(){
+  F('wColor').value=wColorV;
+  F('wSw').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.c.toLowerCase()===wColorV.toLowerCase())));
+  F('wColor').classList.toggle('cust',!PAL.some(c=>c.toLowerCase()===wColorV.toLowerCase()));
+}
+function openPlan(x,pre){
+  wCur=x||null;wNote('');F('wConf').hidden=true;
+  F('wT').textContent=x?'주간 일정 수정':'주간 일정 추가';
+  F('wSum').value=x?x.title:'';
+  wDaySel=new Set(x?x.days:[pre?pre.day:wdOf(new Date())]);
+  const n=new Date(),s=x?x.s:pre?pre.s:Math.min(22,n.getHours()+1)*60,e=x?x.e:pre?pre.e:s+60;
+  F('wSt').value=mhm(s);F('wEt').value=e>=1440?'24:00':mhm(e);
+  // 새 일정은 아직 안 쓴 색부터 돌아가며 고른다
+  wColorV=x?x.color:(PAL.find(c=>!plan.some(p=>p.color===c))||PAL[plan.length%PAL.length]);
+  F('wMemo').value=x?x.memo:'';
+  F('wShowT').checked=!(x&&x.nt);
+  F('wDel').hidden=!x;
+  paintDays();paintWColor();tpAll();
+  F('ovW').hidden=false;setTimeout(()=>(x?F('wSave'):F('wSum')).focus(),0);
+}
+F('wSw').innerHTML=PAL.map((c,i)=>`<button type="button" class="swb" data-c="${c}" style="background:${c}" aria-label="${PAL_NAME[i]}" title="${PAL_NAME[i]}" aria-pressed="false"></button>`).join('');
+F('wSw').addEventListener('click',e=>{const b=e.target.closest('.swb');if(b){wColorV=b.dataset.c;paintWColor()}});
+F('wColor').addEventListener('input',e=>{wColorV=e.target.value;paintWColor()});
+const wDayClick=e=>{const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.q){const q=[...b.dataset.q].map(Number);wDaySel=q.every(d=>wDaySel.has(d))&&wDaySel.size===q.length?new Set():new Set(q)}
+  else{const d=+b.dataset.d;wDaySel.has(d)?wDaySel.delete(d):wDaySel.add(d)}
+  wNote('');paintDays();if(!b.dataset.q){const f=F('wDays').querySelector(`[data-d="${b.dataset.d}"]`);if(f)f.focus()}};
+F('wDays').addEventListener('click',wDayClick);F('wQuick').addEventListener('click',wDayClick);
+F('fW').addEventListener('submit',e=>{e.preventDefault();
+  const title=F('wSum').value.trim();
+  if(!title){wNote('제목을 넣어 주세요.');F('wSum').focus();return}
+  if(!wDaySel.size){wNote('요일을 하나 이상 골라 주세요.');return}
+  for(const sp of F('fW').querySelectorAll('.tp'))tpRead(sp);
+  const s=toMin(F('wSt').value);let en=toMin(F('wEt').value);if(en===0)en=1440; // 종료 0시 = 자정
+  if(en<=s){wNote(`끝나는 시간이 시작보다 늦어야 해요. 자정까지면 종료를 ${curClock==='24'?'24시':'자정'}로 고르세요.`);return}
+  const item={id:wCur?wCur.id:'w'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),title,days:[...wDaySel].sort((p,q)=>p-q),s,e:en,color:HEX.test(wColorV)?wColorV:PAL[1],memo:F('wMemo').value.trim(),nt:!F('wShowT').checked};
+  const was=!!wCur;if(wCur)Object.assign(wCur,item);else plan.push(item);
+  savePlan();F('ovW').hidden=true;wCur=null;renderPlan();
+  toast(was?'저장했어요.':`${daysText(item.days)} ${mspan(item)}에 넣었어요.`);
+});
+F('wDel').addEventListener('click',()=>{F('wConf').hidden=false;F('wNo').focus()});
+F('wNo').addEventListener('click',()=>{F('wConf').hidden=true});
+F('wYes').addEventListener('click',()=>{if(!wCur)return;plan=plan.filter(p=>p!==wCur);savePlan();F('ovW').hidden=true;wCur=null;renderPlan();toast('삭제했어요.')});
+F('wCancel').addEventListener('click',()=>{F('ovW').hidden=true;wCur=null});
+F('ovW').addEventListener('click',e=>{if(e.target===F('ovW')){F('ovW').hidden=true;wCur=null}});
+function planSettings(){
+  const o=wOpt(),opt=(v,l,sel)=>`<option value="${v}"${v===sel?' selected':''}>${l}</option>`;
+  const mk=o.marks||evenMarks(o.from*60,o.to*60,60),mk0=mkText(mk),gf=Math.floor(mk[0]/60),gt=Math.max(gf+1,Math.ceil(mk[mk.length-1]/60));
+  return '<hr><p class="info">주간 계획표</p><div class="g2">'
+    +`<label>한 주 시작<select data-wopt="first">${opt(1,'월요일',o.first)}${opt(0,'일요일',o.first)}</select></label>`
+    +`<label>시간 칸<input type="text" data-wmarks value="${mk0}" spellcheck="false" autocomplete="off" aria-describedby="wMkHelp"></label></div>`
+    +'<p class="help" id="wMkHelp">칸이 나뉘는 시각을 쉼표로 적고 Enter를 눌러요. 칸마다 높이가 같아서, 오래 하는 일은 한 칸으로 줄여 볼 수 있어요. 예: 8, 12, 13, 18, 22, 24 · 8:30처럼 분도 돼요.</p>'
+    +`<label>고르게 나누기<span class="wrng"><select data-wg="from" aria-label="시작">${[...Array(24).keys()].map(h=>opt(h,hourLabel(h),gf)).join('')}</select><select data-wg="to" aria-label="끝">${[...Array(24).keys()].map(i=>opt(i+1,hourLabel(i+1),gt)).join('')}</select><select data-wg="step" aria-label="간격">${[[30,'30분'],[60,'1시간'],[90,'1시간 30분'],[120,'2시간'],[180,'3시간'],[240,'4시간']].map(([v,l])=>opt(v,l+'씩',60)).join('')}</select><button type="button" class="btn" data-wfill>적용</button></span></label>`;
+}
+
+// ---------- 크게 보기 (설치한 앱만) ----------
+// 평소엔 위젯 크기, 버튼·F11로 지금 모니터 작업 영역을 가득 채우고 다시 누르면(또는 Esc) 원래 크기·위치·창 모드로 돌아간다.
+const F_ON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+const F_OFF='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>';
+let fullOn=false,fullBusy=false;
+function paintFull(){const b=F('bFull');b.innerHTML=fullOn?F_OFF:F_ON;b.setAttribute('aria-pressed',String(fullOn));b.title=fullOn?'원래 크기로 (Esc)':'크게 보기 (F11)';b.setAttribute('aria-label',fullOn?'원래 크기로':'크게 보기');document.documentElement.classList.toggle('full',fullOn);if(view==='week'){renderPlan();planScroll()}}
+async function setFull(on){
+  if(fullBusy||F('bFull').hidden||on===fullOn)return;fullBusy=true;
+  try{fullOn=!!(await invoke('win_full',{on}))}catch(err){toast((err&&err.message)||'창 크기를 바꾸지 못했어요.')}
+  finally{fullBusy=false;paintFull()}
+}
+F('bFull').addEventListener('click',()=>setFull(!fullOn));
+paintFull();
+
 // ---------- settings ----------
 function renderSettings(){
   const groups={};for(const c of st.cals){const g=c.provider==='notion'?'Notion':(c.provider==='google'?'Google · ':'')+c.email;(groups[g]=groups[g]||[]).push(c)}
   let h='<p class="info">시간 표시</p>'+[['12','12시간','오전 9:00'],['24','24시간','24:00']].map(([v,l,x])=>`<label class="ck"><input type="radio" name="clock" value="${v}"${curClock===v?' checked':''}> ${l} <small>${x}</small></label>`).join('')
+    +planSettings()
     +'<hr><p class="info">캘린더 연동</p>';
   if(!st.cals.length)h+='<p class="info">캘린더를 불러오면 여기에 나와요.</p>';
   for(const g in groups)h+=`<div class="grp">${esc(g)}</div>`+groups[g].map(c=>`<div class="crow"><label class="ck"><input type="checkbox" data-k="${esc(c.key)}"${hidden.has(c.key)?'':' checked'}><span class="dot" style="background:${c.color}"></span>${sb(c)}${esc(c.name)}${c.ro?' <small style="color:var(--mute)">읽기 전용</small>':''}</label><span class="cc"><input type="color" class="cp" data-k="${esc(c.key)}" value="${c.color}" aria-label="${esc(c.name)} 색 고르기" title="색 고르기">${c.gColor?`<button type="button" class="cb" data-g="${esc(c.key)}" title="Google 캘린더에서 쓰는 색"${colors[c.key]==='google'?' aria-pressed="true"':''}>Google 색</button>`:''}${colors[c.key]?`<button type="button" class="cb" data-r="${esc(c.key)}" title="자동 색으로 되돌리기">초기화</button>`:''}</span></div>`).join('');
@@ -723,11 +973,20 @@ function renderTheme(){
   F('tDes').innerHTML=DESIGNS.map(([k,n,d])=>`<label class="thc"><input type="radio" name="design" value="${k}"${curDesign===k?' checked':''}><div class="pv pv-${k}" aria-hidden="true"><i></i><span><em></em><em></em><em></em><em></em></span></div><b>${n}</b><small>${d}</small></label>`).join('');
   const th=theme();
   F('tMode').innerHTML=[['system','시스템'],['light','라이트'],['dark','다크']].map(([v,l])=>`<label><input type="radio" name="theme" value="${v}"${th===v?' checked':''}><span>${l}</span></label>`).join('');
+  renderFonts();
 }
+function renderFonts(){
+  F('tFont').innerHTML=FONTS.map(([k,n,d])=>`<label><input type="radio" name="font" value="${k}"${curFont===k?' checked':''}><span class="ff-${k}">${n}<small>${d}</small></span></label>`).join('');
+  F('tFc').hidden=curFont!=='custom';F('tFn').value=store.get('fontCustom','');fontHelp();
+}
+function fontHelp(){const h=F('tFh'),n=fontName(store.get('fontCustom',''));if(curFont!=='custom'){h.hidden=true;return}h.hidden=false;h.classList.remove('bad');if(!n)h.textContent='Windows에 설치된 글꼴 이름을 넣고 적용을 누르세요.';else if(fontInstalled(n))h.textContent=`'${n}' 글꼴을 쓰고 있어요.`;else{h.textContent=`'${n}' 글꼴을 찾지 못해 기본 글꼴로 보여요. 이름을 확인해 주세요.`;h.classList.add('bad')}}
+function setCustomFont(){store.set('fontCustom',fontName(F('tFn').value));F('tFn').value=store.get('fontCustom','');applyFont();fontHelp();cancelAnimationFrame(render.raf);render.raf=requestAnimationFrame(render)}
+F('tFa').addEventListener('click',setCustomFont);
+F('tFn').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();setCustomFont()}});
 F('bTheme').addEventListener('click',()=>{renderTheme();F('ovT').hidden=false;const c=F('tDes').querySelector('input:checked');(c||F('tClose')).focus()});
 F('tClose').addEventListener('click',()=>F('ovT').hidden=true);
 F('ovT').addEventListener('click',e=>{if(e.target===F('ovT'))F('ovT').hidden=true});
-F('ovT').addEventListener('change',e=>{const t=e.target;if(!t.checked)return;if(t.name==='design'){curDesign=t.value;store.set('design',curDesign)}else if(t.name==='theme'){curTheme=t.value;store.set('theme',curTheme)}else return;applyTheme();cancelAnimationFrame(render.raf);render.raf=requestAnimationFrame(render)});
+F('ovT').addEventListener('change',e=>{const t=e.target;if(!t.checked)return;if(t.name==='design'){curDesign=t.value;store.set('design',curDesign)}else if(t.name==='theme'){curTheme=t.value;store.set('theme',curTheme)}else if(t.name==='font'){curFont=t.value;store.set('font',curFont);F('tFc').hidden=curFont!=='custom';fontHelp();if(curFont==='custom')F('tFn').focus()}else return;applyTheme();cancelAnimationFrame(render.raf);render.raf=requestAnimationFrame(render)});
 // 설정 창은 항상 맨 위부터 보이게 연다 (닫기 버튼에 초점을 줘도 스크롤하지 않음)
 function openSettings(){renderSettings();F('ovS').hidden=false;const sh=F('ovS').querySelector('.sh');sh.scrollTop=0;F('sClose').focus({preventScroll:true})}
 F('bSet').addEventListener('click',openSettings);
@@ -736,7 +995,14 @@ F('ovS').addEventListener('click',e=>{if(e.target===F('ovS'))F('ovS').hidden=tru
 F('sCals').addEventListener('click',e=>{const b=e.target.closest('.cb');if(!b)return;if(b.dataset.g)colors[b.dataset.g]='google';else delete colors[b.dataset.r];recolor()});
 function recolor(){for(const c of st.cals)c.color=pickColor(c.key,c.gColor,c.defColor);store.set('colors',colors);render();renderSettings()}
 F('sCals').addEventListener('input',e=>{const k=e.target.classList.contains('cp')&&e.target.dataset.k;if(!k)return;colors[k]=e.target.value;for(const c of st.cals)if(c.key===k)c.color=e.target.value;store.set('colors',colors);render();const d=e.target.closest('.crow').querySelector('.dot');if(d)d.style.background=e.target.value});
-F('sCals').addEventListener('change',e=>{if(e.target.classList.contains('cp')){renderSettings();return}if(e.target.name==='clock'){if(e.target.checked){curClock=e.target.value;store.set('clock',curClock);tpAll();render()}return}if(e.target.name==='theme'){if(e.target.checked){curTheme=e.target.value;store.set('theme',curTheme);applyTheme()}return}const k=e.target.dataset.k;if(!k)return;e.target.checked?hidden.delete(k):hidden.add(k);store.set('hidden',[...hidden]);render()});
+function setMarks(mk){const o=store.get('weeklyOpt',{})||{};o.marks=mk;store.set('weeklyOpt',o);if(view==='week'){renderPlan();planScroll()}}
+F('sCals').addEventListener('click',e=>{const b=e.target.closest('[data-wfill]');if(!b)return;const r=b.closest('.wrng'),v=k=>+r.querySelector(`[data-wg="${k}"]`).value,a=v('from'),z=v('to'),st=v('step');
+  if(z<=a){toast('끝 시각이 시작보다 늦어야 해요.');return}setMarks(evenMarks(a*60,z*60,st));renderSettings();toast('시간 칸을 바꿨어요.')});
+F('sCals').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.dataset.wmarks!=null){e.preventDefault();e.target.blur()}});
+F('sCals').addEventListener('change',e=>{if(e.target.dataset.wmarks!=null){const mk=parseMarks(e.target.value),hp=F('wMkHelp');
+    if(!mk){hp.classList.add('bad');hp.textContent='시각을 알아보지 못했어요. 0~24 사이 숫자나 8:30처럼 적고 쉼표로 나눠 주세요. 두 개 이상 필요해요.';return}
+    setMarks(mk);e.target.value=mkText(mk);hp.classList.remove('bad');hp.textContent=`${mk.length-1}칸으로 바꿨어요.`;return}
+  if(e.target.dataset.wopt){const o=wOpt();o[e.target.dataset.wopt]=+e.target.value;store.set('weeklyOpt',o);renderSettings();if(view==='week'){renderPlan();planScroll()}return}if(e.target.classList.contains('cp')){renderSettings();return}if(e.target.name==='clock'){if(e.target.checked){curClock=e.target.value;store.set('clock',curClock);tpAll();render();renderPlan()}return}if(e.target.name==='theme'){if(e.target.checked){curTheme=e.target.value;store.set('theme',curTheme);applyTheme()}return}const k=e.target.dataset.k;if(!k)return;e.target.checked?hidden.delete(k):hidden.add(k);store.set('hidden',[...hidden]);render()});
 
 // ---------- 앱(창·연결) ----------
 const OP_MIN=30;
@@ -837,6 +1103,7 @@ document.addEventListener('contextmenu',e=>{if(!/INPUT|TEXTAREA/.test(e.target.t
 // ---------- start ----------
 setInterval(()=>{const t=sod(new Date());if(+t!==+today){const was=+st.month===+som(today);today=t;if(was&&+som(t)!==+st.month){st.month=som(t);st.sel=ymd(t);watch();return}}render()},60000);
 render();
+applyView(false);
 if(TAURI){
   mcp=backend;
   TAURI.event.listen('app-event',ev=>{const k=ev.payload;
@@ -845,6 +1112,6 @@ if(TAURI){
     else if(k==='connect')openConnect()});
   setInterval(checkNotify,20000);setTimeout(checkNotify,3000);
   setTimeout(checkUpdate,8000);setInterval(checkUpdate,6*36e5);
-  loadCfg().then(c=>{watch();if(c&&!c.notion.connected&&!c.google.connected)openConnect()});
+  loadCfg().then(c=>{F('bFull').hidden=!c;watch();if(c&&!c.notion.connected&&!c.google.connected)openConnect()});
 }else{st.loading=false;st.err={code:'none',message:'설치한 앱에서 열어야 캘린더를 불러올 수 있어요.'};render()}
 }

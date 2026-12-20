@@ -44,7 +44,7 @@ pub async fn connect(st: &AppState, open: impl Fn(&str) -> Result<(), String>) -
     if client_id.is_empty() || secret.is_empty() {
         return Err(AppErr::new("google_setup", "이 앱에는 Google 로그인 정보가 들어 있지 않아요. 연결 설정의 고급 설정에서 클라이언트 ID와 보안 비밀을 넣어 주세요."));
     }
-    oauth::reset_cancel();
+    let attempt = oauth::new_attempt();
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| AppErr::new("google_setup", format!("로그인 창을 준비하지 못했어요: {e}")))?;
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     let redirect = format!("http://127.0.0.1:{port}");
@@ -69,7 +69,7 @@ pub async fn connect(st: &AppState, open: impl Fn(&str) -> Result<(), String>) -
     open(auth.as_str()).map_err(|e| AppErr::new("google_setup", format!("브라우저를 열지 못했어요: {e}")))?;
 
     let st_clone = state.clone();
-    let code = tauri::async_runtime::spawn_blocking(move || oauth::wait_for_code(listener, &st_clone, "Google", "google_setup"))
+    let code = tauri::async_runtime::spawn_blocking(move || oauth::wait_for_code(listener, attempt, &st_clone, "Google", "google_setup"))
         .await
         .map_err(|_| AppErr::new("google_setup", "로그인을 기다리다 문제가 생겼어요."))??;
 
@@ -269,6 +269,9 @@ pub async fn list(st: &AppState, time_min: &str, time_max: &str) -> Res<(Value, 
         if failed {
             warns.push(format!("Google '{name}'을(를) 불러오지 못했어요."));
             continue;
+        }
+        if page.is_some() {
+            warns.push(format!("Google '{name}'은(는) 일정이 많아 일부만 불러왔어요."));
         }
         cals.push(json!({"calendarId": id, "name": name, "isReadOnly": ro, "color": c["backgroundColor"], "events": events}));
     }

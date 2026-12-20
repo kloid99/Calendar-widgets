@@ -2,7 +2,7 @@
 //! 통합에 공유된 데이터베이스(데이터 소스)의 페이지 하나를 일정 하나로 본다.
 //! 제목 속성 = 일정 제목, 고른 날짜 속성 = 일정 기간.
 
-use crate::oauth::{self, rand_b64};
+use crate::oauth;
 use crate::state::{add_days_ymd, AppErr, AppState, NotionSource, Res};
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -34,10 +34,17 @@ async fn api_once(st: &AppState, token: &str, method: Method, path: &str, body: 
     if let Some(b) = body {
         rb = rb.json(&b);
     }
-    let r = rb
-        .send()
-        .await
-        .map_err(|_| AppErr::new("offline", "Notion에 연결할 수 없어요. 인터넷 연결을 확인해 주세요."))?;
+    let offline = |_| AppErr::new("offline", "Notion에 연결할 수 없어요. 인터넷 연결을 확인해 주세요.");
+    let retry = rb.try_clone();
+    let mut r = rb.send().await.map_err(offline)?;
+    // 요청 제한(429)은 처리되지 않은 요청이라, 안내받은 시간(최대 5초)만 기다려 한 번 다시 보낸다.
+    if r.status().as_u16() == 429 {
+        if let Some(again) = retry {
+            let wait = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(1);
+            tokio::time::sleep(std::time::Duration::from_secs(wait.min(5))).await;
+            r = again.send().await.map_err(offline)?;
+        }
+    }
     let status = r.status().as_u16();
     let j: Value = r.json().await.unwrap_or(Value::Null);
     if (200..300).contains(&status) {
@@ -103,11 +110,11 @@ pub async fn login(st: &AppState, open: impl Fn(&str) -> Result<(), String>) -> 
     if !oauth::notion_builtin() {
         return Err(setup("이 앱에는 Notion 로그인 정보가 들어 있지 않아요. 연결 설정의 고급 설정에서 통합 토큰을 넣어 주세요."));
     }
-    oauth::reset_cancel();
+    let attempt = oauth::new_attempt();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| setup(&format!("로그인 창을 준비하지 못했어요: {e}")))?;
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     // 서버는 state의 앞부분(포트)을 보고 이 PC의 앱으로 돌려보낸다.
-    let state = format!("{port}.{}", rand_b64(16));
+    let state = oauth::notion_state(port);
     let redirect = format!("{}/api/notion/callback", oauth::AUTH_BASE);
     let auth = url::Url::parse_with_params(
         "https://api.notion.com/v1/oauth/authorize",
@@ -116,7 +123,7 @@ pub async fn login(st: &AppState, open: impl Fn(&str) -> Result<(), String>) -> 
     .map_err(|e| setup(&e.to_string()))?;
     open(auth.as_str()).map_err(|e| setup(&format!("브라우저를 열지 못했어요: {e}")))?;
     let s2 = state.clone();
-    let code = tauri::async_runtime::spawn_blocking(move || oauth::wait_for_code(listener, &s2, "Notion", "notion_setup"))
+    let code = tauri::async_runtime::spawn_blocking(move || oauth::wait_for_code(listener, attempt, &s2, "Notion", "notion_setup"))
         .await
         .map_err(|_| setup("로그인을 기다리다 문제가 생겼어요."))??;
     let r = st
@@ -245,7 +252,13 @@ pub async fn reload_sources(st: &AppState, token: &str) -> Res<Vec<NotionSource>
                 let id = r["id"].as_str().unwrap_or_default();
                 match api(st, token, Method::GET, &format!("/data_sources/{id}"), None).await {
                     Ok(v) => v,
-                    Err(_) => continue,
+                    // 일부만 읽힌 목록을 저장하면 켜 둔 설정이 지워지므로, 하나라도 실패하면 저장 없이 오류로 끝낸다.
+                    Err(_) => {
+                        return Err(AppErr::new(
+                            "offline",
+                            "데이터베이스 정보를 모두 읽지 못했어요. 잠시 후 다시 불러와 주세요.",
+                        ))
+                    }
                 }
             };
             if let Some(s) = source_from(&full) {
@@ -308,7 +321,7 @@ fn to_event(page: &Value, src: &NotionSource) -> Option<Value> {
     } else {
         // Notion의 날짜 범위 끝은 그날을 포함하지만, 화면은 '끝 다음 날'을 기대한다.
         let e = end.unwrap_or(start);
-        json!({"type": "DATE", "start": {"date": &start[..10]}, "end": {"date": add_days_ymd(e, 1)}})
+        json!({"type": "DATE", "start": {"date": start.get(..10).unwrap_or(start)}, "end": {"date": add_days_ymd(e, 1)}})
     };
     let summary = plain(&page["properties"][&src.title_prop]["title"]);
     let text = |name: &str| if name.is_empty() { Value::Null } else { json!(plain(&page["properties"][name]["rich_text"])) };
@@ -338,7 +351,8 @@ pub async fn list(st: &AppState, token: &str, time_min: &str, time_max: &str) ->
         let mut events = vec![];
         let mut cursor: Option<String> = None;
         let mut failed = None;
-        for _ in 0..10 {
+        let mut truncated = false;
+        for page_no in 0..10 {
             let mut body = json!({
                 "filter": {"and": [
                     {"property": src.date_prop, "date": {"on_or_after": from}},
@@ -362,6 +376,7 @@ pub async fn list(st: &AppState, token: &str, time_min: &str, time_max: &str) ->
                     if j["has_more"].as_bool() != Some(true) {
                         break;
                     }
+                    truncated = page_no == 9;
                     cursor = j["next_cursor"].as_str().map(String::from);
                 }
                 Err(e) => {
@@ -376,6 +391,9 @@ pub async fn list(st: &AppState, token: &str, time_min: &str, time_max: &str) ->
             }
             warns.push(format!("Notion '{}'을(를) 불러오지 못했어요.", src.name));
             continue;
+        }
+        if truncated {
+            warns.push(format!("Notion '{}'은(는) 일정이 많아 일부만 불러왔어요.", src.name));
         }
         cals.push(json!({
             "calendarId": src.id, "name": src.name, "isReadOnly": false, "events": events,
@@ -412,7 +430,7 @@ fn date_value(period: &Value, tz: &str) -> Value {
         let e = period["end"]["dateTime"].as_str().unwrap_or(s);
         let tz = period["start"]["timeZone"].as_str().unwrap_or(tz);
         // 시간대 표시가 없는 시각이면 time_zone을 같이 보낸다.
-        let has_offset = s.len() > 19 && (s.ends_with('Z') || s[19..].contains('+') || s[19..].contains('-'));
+        let has_offset = s.len() > 19 && (s.ends_with('Z') || s.get(19..).is_some_and(|t| t.contains('+') || t.contains('-')));
         let mut v = json!({"start": s, "end": if e != s { json!(e) } else { Value::Null }});
         if !has_offset {
             v["time_zone"] = json!(tz);

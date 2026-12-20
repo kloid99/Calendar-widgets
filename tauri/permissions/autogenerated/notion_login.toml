@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-notion-login"
+description = "Enables the notion_login command without any pre-configured scope."
+commands.allow = ["notion_login"]
+
+[[permission]]
+identifier = "deny-notion-login"
+description = "Denies the notion_login command without any pre-configured scope."
+commands.deny = ["notion_login"]

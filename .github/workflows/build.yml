@@ -47,6 +47,8 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -56,6 +58,18 @@ jobs:
 
       - name: Unit tests
         run: cargo test --lib --manifest-path tauri/Cargo.toml
+
+      - name: Server tests
+        run: node server/test/run.js
+
+      - name: UI tests
+        run: node test/ui.js
+
+      - name: Lint
+        run: cargo clippy --lib --bins --manifest-path tauri/Cargo.toml -- -D warnings
+
+      - name: Dependency audit
+        run: npm audit --audit-level=high
 
       - name: Build installer
         run: npm run build
@@ -89,6 +103,12 @@ jobs:
 
       - name: Unit tests
         run: cargo test --lib --manifest-path tauri/Cargo.toml
+
+      - name: Server tests
+        run: node server/test/run.js
+
+      - name: UI tests
+        run: node test/ui.js
 
       - name: Build installer
         env:

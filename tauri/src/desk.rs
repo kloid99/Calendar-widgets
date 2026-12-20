@@ -3,7 +3,14 @@
 //! '바탕화면 보기'(Win+D) 등으로 최소화되면 다시 띄운다.
 
 use crate::state::AppState;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// 크게 보기(작업 영역 가득) 중이면 바탕화면 고정 동작을 잠시 멈춘다.
+pub static FULL: AtomicBool = AtomicBool::new(false);
+pub fn is_full() -> bool {
+    FULL.load(Ordering::Relaxed)
+}
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[cfg(windows)]
@@ -37,6 +44,9 @@ fn hwnd(w: &WebviewWindow) -> Option<isize> {
 
 /// 같은 모니터의 다른 창이 앞에 있을 때만 위젯을 뒤로 보낸다.
 pub fn to_bottom_if_covered(w: &WebviewWindow) {
+    if is_full() {
+        return;
+    }
     #[cfg(windows)]
     if let Some(h) = hwnd(w) {
         unsafe {
@@ -75,7 +85,7 @@ pub fn start_keeper(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(400));
         let mode = app.state::<AppState>().cfg.lock().map(|c| c.mode.clone()).unwrap_or_default();
-        if mode != "desk" {
+        if mode != "desk" || is_full() {
             continue;
         }
         let Some(w) = app.get_webview_window("main") else { continue };
