@@ -145,7 +145,7 @@ jobs:
       # 서명 도구(@tauri-apps/cli)만 쓰므로 설치 스크립트는 돌리지 않는다.
       - run: npm ci --ignore-scripts
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-installer
           path: tauri/target/release/bundle/nsis
