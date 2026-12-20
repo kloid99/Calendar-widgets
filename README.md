@@ -1,9 +1,9 @@
 # Calendar Widget
 
 Notion 데이터베이스 일정과 Google 캘린더 일정을 한 달 달력으로 바탕화면에 띄워 두는 Windows 위젯이에요.
-[Tauri](https://tauri.app)로 만들어서 설치 파일이 6MB 정도로 작고, Windows 10/11에 이미 들어 있는 WebView2를 써서 따로 깔 런타임이 없어요.
+[Tauri](https://tauri.app)로 만들어서 설치 파일이 9MB 정도로 작고, Windows 10/11에 이미 들어 있는 WebView2를 써서 따로 깔 런타임이 없어요.
 
-현재 버전: **v1.2.2** · [릴리스 내려받기](https://github.com/kloid99/Calendar-widgets/releases/latest)
+현재 버전: **v1.3.0** · [릴리스 내려받기](https://github.com/kloid99/Calendar-widgets/releases/latest)
 
 ## 기능
 
@@ -29,6 +29,8 @@ Notion 데이터베이스 일정과 Google 캘린더 일정을 한 달 달력으
 - 창 위치(설정 → 고급): 바탕화면에 고정(다른 창 뒤에 깔림) / 보통 창 / 항상 위
 - Windows 시작할 때 자동 실행, 트레이 아이콘, 단축키 `Alt+Shift+C`
 - 창 위치·크기 기억
+- 크게 보기: 창을 화면 가득 넓혀 보고, 다시 누르면 원래 크기로 돌아가요.
+- 앱에 내장된 Pretendard·원티드 산스 글꼴 선택
 - **자동 업데이트**: 새 버전이 나오면 머리글에 업데이트 버튼이 생겨요.
 
 ## 주간 계획표
