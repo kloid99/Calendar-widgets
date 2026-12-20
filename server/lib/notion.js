@@ -19,7 +19,7 @@ function send(res, status, body) {
 function bodyOf(req) {
   const b = req.body;
   if (b && typeof b === 'object') return b;
-  try { return JSON.parse(b || '{}'); } catch { return {}; }
+  try { const o = JSON.parse(b || '{}'); return o && typeof o === 'object' ? o : {}; } catch { return {}; }
 }
 
 // Notion 토큰 엔드포인트를 부르고, 결과를 정리해 돌려준다.

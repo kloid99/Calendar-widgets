@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-notion-reload"
+description = "Enables the notion_reload command without any pre-configured scope."
+commands.allow = ["notion_reload"]
+
+[[permission]]
+identifier = "deny-notion-reload"
+description = "Denies the notion_reload command without any pre-configured scope."
+commands.deny = ["notion_reload"]

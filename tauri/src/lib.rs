@@ -271,6 +271,7 @@ async fn update_install(app: AppHandle) -> Res<()> {
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(|_| fail("업데이트를 설치하지 못했어요. 나중에 다시 시도해 주세요."))?;
+    set_full(&app, false); // 크게 본 크기가 다음 실행 크기로 저장되지 않게
     app.restart();
 }
 
@@ -303,7 +304,8 @@ fn win_set(app: AppHandle, state: State<'_, AppState>, patch: Value) -> Res<Valu
             return Err(AppErr::new("bad_input", "알 수 없는 창 모드예요."));
         }
         state.update_cfg(|c| c.mode = m.to_string())?;
-        if let Some(w) = app.get_webview_window("main") {
+        // 크게 보는 동안에는 저장만 하고, 원래 크기로 돌아갈 때 적용한다(set_full이 cfg의 모드를 다시 읽음)
+        if let Some(w) = app.get_webview_window("main").filter(|_| !desk::is_full()) {
             desk::apply(&w, m);
         }
     }
@@ -317,6 +319,48 @@ fn win_set(app: AppHandle, state: State<'_, AppState>, patch: Value) -> Res<Valu
         r.map_err(|e| AppErr::new("autostart", format!("자동 실행 설정을 바꾸지 못했어요: {e}")))?;
     }
     Ok(cfg_view(&app, &state))
+}
+
+/// 크게 보기 전의 창 위치·크기 (되돌릴 때 씀)
+static FULL_PREV: std::sync::Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>> = std::sync::Mutex::new(None);
+
+/// 크게 보기: 창을 지금 모니터의 작업 영역(작업 표시줄 제외) 가득 채운다. off면 원래 위치·크기와 창 모드로 되돌린다.
+fn set_full(app: &AppHandle, on: bool) -> bool {
+    let Some(w) = app.get_webview_window("main") else { return false };
+    let mut prev = FULL_PREV.lock().unwrap_or_else(|e| e.into_inner());
+    if on {
+        let mon = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
+        let Some(m) = mon else { return false };
+        if prev.is_none() {
+            if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
+                *prev = Some((p, s));
+                let _ = app.state::<AppState>().update_cfg(|c| c.full_prev = Some((p.x, p.y, s.width, s.height)));
+            }
+        }
+        let a = *m.work_area();
+        desk::FULL.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = w.set_always_on_top(false);
+        let _ = w.set_skip_taskbar(false);
+        let _ = w.set_position(a.position);
+        let _ = w.set_size(a.size);
+        let _ = w.set_focus();
+        true
+    } else {
+        if let Some((p, s)) = prev.take() {
+            let _ = w.set_size(s);
+            let _ = w.set_position(p);
+        }
+        desk::FULL.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = app.state::<AppState>().update_cfg(|c| c.full_prev = None);
+        let mode = app.state::<AppState>().cfg().mode;
+        desk::apply(&w, &mode);
+        false
+    }
+}
+
+#[tauri::command]
+fn win_full(app: AppHandle, on: bool) -> bool {
+    set_full(&app, on)
 }
 
 #[tauri::command]
@@ -339,6 +383,7 @@ fn notify(app: AppHandle, title: String, body: String) -> Res<()> {
 
 #[tauri::command]
 fn app_quit(app: AppHandle) {
+    set_full(&app, false); // 크게 본 크기가 다음 실행 크기로 저장되지 않게
     app.exit(0);
 }
 
@@ -380,7 +425,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| match ev.id.as_ref() {
             "show" => show_main(app),
-            "quit" => app.exit(0),
+            "quit" => {
+                set_full(app, false);
+                app.exit(0)
+            }
             id @ ("refresh" | "settings" | "connect") => {
                 if id != "refresh" {
                     show_main(app);
@@ -448,6 +496,12 @@ pub fn run() {
                     }
                     let _ = st.update_cfg(|c| c.first_run_done = true);
                 }
+                // 크게 보기 중에 꺼졌으면(작업 관리자·로그오프 등) 저장된 큰 크기 대신 원래 크기로 연다.
+                if let Some((x, y, wd, ht)) = cfg.full_prev {
+                    let _ = w.set_size(tauri::PhysicalSize::new(wd, ht));
+                    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+                    let _ = st.update_cfg(|c| c.full_prev = None);
+                }
                 desk::apply(&w, &cfg.mode);
                 let _ = w.show();
                 if cfg.mode == "desk" {
@@ -496,6 +550,7 @@ pub fn run() {
             update_check,
             update_install,
             win_set,
+            win_full,
             open_url,
             notify,
             app_quit

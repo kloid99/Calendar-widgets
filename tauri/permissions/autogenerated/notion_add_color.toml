@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-notion-add-color"
+description = "Enables the notion_add_color command without any pre-configured scope."
+commands.allow = ["notion_add_color"]
+
+[[permission]]
+identifier = "deny-notion-add-color"
+description = "Denies the notion_add_color command without any pre-configured scope."
+commands.deny = ["notion_add_color"]
